@@ -1,18 +1,21 @@
-const db = require('../config/database');
-const { v4: uuidv4 } = require('uuid');
+const prisma = require('../config/prisma');
 
 class ReceiptModel {
   /**
    * Registers an issued receipt for a payment.
    */
   static async create({ paymentId, customerId, amount, paymentMethod, issuedAt, createdBy }) {
-    const id = uuidv4();
-    await db.query(
-      `INSERT INTO receipts (id, payment_id, customer_id, amount, payment_method, issued_at, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [id, paymentId, customerId, amount, paymentMethod, issuedAt, createdBy || null],
-    );
-    return { id, paymentId, customerId, amount, paymentMethod, issuedAt, createdBy };
+    const created = await prisma.receipt.create({
+      data: {
+        payment_id: paymentId,
+        customer_id: customerId,
+        amount,
+        payment_method: paymentMethod,
+        issued_at: issuedAt,
+        created_by: createdBy || null,
+      },
+    });
+    return { id: created.id, paymentId, customerId, amount, paymentMethod, issuedAt, createdBy };
   }
 
   /**
@@ -20,18 +23,20 @@ class ReceiptModel {
    * ('pending' | 'sent' | 'failed').
    */
   static async updateDeliveryStatus(id, status) {
-    await db.query('UPDATE receipts SET whatsapp_delivery_status = ? WHERE id = ?', [status, id]);
+    await prisma.receipt.updateMany({
+      where: { id },
+      data: { whatsapp_delivery_status: status },
+    });
   }
 
   /**
    * Lists all receipts issued for a payment.
    */
   static async findByPaymentId(paymentId) {
-    const [rows] = await db.query(
-      'SELECT * FROM receipts WHERE payment_id = ? ORDER BY issued_at DESC',
-      [paymentId],
-    );
-    return rows;
+    return prisma.receipt.findMany({
+      where: { payment_id: paymentId },
+      orderBy: { issued_at: 'desc' },
+    });
   }
 }
 

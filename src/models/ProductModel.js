@@ -1,156 +1,145 @@
-const db = require('../config/database');
-const { v4: uuidv4 } = require('uuid');
+const prisma = require('../config/prisma');
 
 class ProductModel {
   static async findAll(filters = {}) {
-    let query = `
-        SELECT p.*, pi.url_thumb as image_url, c.name as category_name, col.name as collection_name, col.slug as collection_slug
-        FROM products p
-        LEFT JOIN product_images pi ON p.id = pi.product_id AND pi.is_main = 1
-        LEFT JOIN categories c ON p.category_id = c.id
-        LEFT JOIN collections col ON p.collection_id = col.id
-        WHERE 1=1
-    `;
+    const where = {};
 
-    const values = [];
-
-    if (filters.store_id) {
-      query += ` AND p.store_id = ?`;
-      values.push(filters.store_id);
-    }
-
-    if (filters.category_id && filters.category_id !== '') {
-      query += ` AND p.category_id = ?`;
-      values.push(filters.category_id);
-    }
-
+    if (filters.store_id) where.store_id = filters.store_id;
+    if (filters.category_id && filters.category_id !== '') where.category_id = filters.category_id;
     if (filters.collection_id && filters.collection_id !== '') {
-      query += ` AND p.collection_id = ?`;
-      values.push(filters.collection_id);
+      where.collection_id = filters.collection_id;
     }
+    if (filters.status && filters.status !== '') where.status = filters.status;
+    if (filters.is_featured !== undefined) where.is_featured = Boolean(filters.is_featured);
 
-    if (filters.status && filters.status !== '') {
-      query += ` AND p.status = ?`;
-      values.push(filters.status);
-    }
+    const rows = await prisma.product.findMany({
+      where,
+      include: {
+        images: { where: { is_main: true }, take: 1 },
+        category: { select: { name: true } },
+        collection: { select: { name: true, slug: true } },
+      },
+      orderBy: { created_at: 'desc' },
+    });
 
-    if (filters.is_featured !== undefined) {
-      query += ` AND p.is_featured = ?`;
-      values.push(filters.is_featured ? 1 : 0);
-    }
-
-    query += ` ORDER BY p.created_at DESC`;
-
-    const [rows] = await db.execute(query, values);
-    return rows;
+    return rows.map(({ images, category, collection, ...row }) => ({
+      ...row,
+      image_url: images[0] ? images[0].url_thumb : null,
+      category_name: category ? category.name : null,
+      collection_name: collection ? collection.name : null,
+      collection_slug: collection ? collection.slug : null,
+    }));
   }
 
   static async findById(id) {
-    const sql = `
-      SELECT p.*, c.name as category_name, col.name as collection_name, col.slug as collection_slug, s.name as store_name 
-      FROM products p
-      LEFT JOIN categories c ON p.category_id = c.id
-      LEFT JOIN collections col ON p.collection_id = col.id
-      JOIN stores s ON p.store_id = s.id
-      WHERE p.id = ?
-    `;
-    const [rows] = await db.query(sql, [id]);
-    return rows[0];
+    const row = await prisma.product.findUnique({
+      where: { id },
+      include: {
+        category: { select: { name: true } },
+        collection: { select: { name: true, slug: true } },
+        store: { select: { name: true } },
+      },
+    });
+    if (!row) return null;
+
+    const { category, collection, store, ...product } = row;
+    return {
+      ...product,
+      category_name: category ? category.name : null,
+      collection_name: collection ? collection.name : null,
+      collection_slug: collection ? collection.slug : null,
+      store_name: store.name,
+    };
   }
 
   static async getImagesByProductId(productId) {
-    const sql = `
-        SELECT * FROM product_images 
-        WHERE product_id = ? 
-        ORDER BY is_main DESC, created_at ASC
-      `;
-    const [rows] = await db.query(sql, [productId]);
-    return rows;
+    return prisma.productImage.findMany({
+      where: { product_id: productId },
+      orderBy: [{ is_main: 'desc' }, { created_at: 'asc' }],
+    });
   }
 
   static async deleteImages(productId, imageIdsToKeep = []) {
     const currentImages = await this.getImagesByProductId(productId);
     const idsToKeepSet = new Set(imageIdsToKeep);
-    
-    const toDelete = currentImages.filter(img => !idsToKeepSet.has(img.id));
-    
+
+    const toDelete = currentImages.filter((img) => !idsToKeepSet.has(img.id));
+
     if (toDelete.length === 0) return;
-    
+
     const { S3Client, DeleteObjectCommand } = require('@aws-sdk/client-s3');
     const r2Client = new S3Client({
-        region: 'auto',
-        endpoint: process.env.AWS_ENDPOINT,
-        credentials: {
-            accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-            secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
-        },
+      region: 'auto',
+      endpoint: process.env.AWS_ENDPOINT,
+      credentials: {
+        accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+        secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+      },
     });
-    
+
     const baseUrl = process.env.AWS_URL.replace(/\/$/, '');
     const bucket = process.env.AWS_BUCKET;
-    
-    const extractKey = (url) => {
-        const prefix = `${baseUrl}/`;
-        return url.startsWith(prefix) ? url.slice(prefix.length) : null;
-    };
-    
-    for (const img of toDelete) {
-        const fullKey = extractKey(img.url_full);
-        const thumbKey = extractKey(img.url_thumb);
-        
-        if (fullKey) {
-            await r2Client.send(new DeleteObjectCommand({ Bucket: bucket, Key: fullKey }));
-        }
-        if (thumbKey) {
-            await r2Client.send(new DeleteObjectCommand({ Bucket: bucket, Key: thumbKey }));
-        }
-    }
-    
-    const deleteIds = toDelete.map(img => img.id);
-    const placeholders = deleteIds.map(() => '?').join(',');
-    await db.query(`DELETE FROM product_images WHERE id IN (${placeholders})`, deleteIds);
 
-    const deletedMain = toDelete.some(img => img.is_main === 1);
+    const extractKey = (url) => {
+      const prefix = `${baseUrl}/`;
+      return url.startsWith(prefix) ? url.slice(prefix.length) : null;
+    };
+
+    for (const img of toDelete) {
+      const fullKey = extractKey(img.url_full);
+      const thumbKey = extractKey(img.url_thumb);
+
+      if (fullKey) {
+        await r2Client.send(new DeleteObjectCommand({ Bucket: bucket, Key: fullKey }));
+      }
+      if (thumbKey) {
+        await r2Client.send(new DeleteObjectCommand({ Bucket: bucket, Key: thumbKey }));
+      }
+    }
+
+    await prisma.productImage.deleteMany({
+      where: { id: { in: toDelete.map((img) => img.id) } },
+    });
+
+    const deletedMain = toDelete.some((img) => img.is_main);
     if (deletedMain && imageIdsToKeep.length > 0) {
-      await db.query(
-        `UPDATE product_images SET is_main = 1 WHERE id = ?`,
-        [imageIdsToKeep[0]]
-      );
+      await prisma.productImage.updateMany({
+        where: { id: imageIdsToKeep[0] },
+        data: { is_main: true },
+      });
     }
   }
 
   static async resetMainImage(productId) {
-    const sql = `UPDATE product_images SET is_main = 0 WHERE product_id = ?`;
-    await db.query(sql, [productId]);
+    await prisma.productImage.updateMany({
+      where: { product_id: productId },
+      data: { is_main: false },
+    });
   }
 
   static async setMainImage(productId, imageId) {
     await this.resetMainImage(productId);
-    const sql = `UPDATE product_images SET is_main = 1 WHERE id = ? AND product_id = ?`;
-    await db.query(sql, [imageId, productId]);
+    await prisma.productImage.updateMany({
+      where: { id: imageId, product_id: productId },
+      data: { is_main: true },
+    });
   }
 
   static async addImages(productId, imagesArray) {
     if (!imagesArray || imagesArray.length === 0) return;
 
-    const sql = `
-        INSERT INTO product_images (id, product_id, url_thumb, url_full, is_main) 
-        VALUES ?
-      `;
-
-    const values = imagesArray.map((img) => [
-      img.id,
-      productId,
-      img.url_thumb,
-      img.url_full,
-      img.is_main,
-    ]);
-
-    await db.query(sql, [values]);
+    await prisma.productImage.createMany({
+      data: imagesArray.map((img) => ({
+        id: img.id,
+        product_id: productId,
+        url_thumb: img.url_thumb,
+        url_full: img.url_full,
+        is_main: Boolean(img.is_main),
+      })),
+    });
   }
 
   static async create(data) {
-    const id = uuidv4();
     const {
       store_id,
       category_id,
@@ -167,37 +156,30 @@ class ProductModel {
       is_featured,
     } = data;
 
-    const sql = `
-      INSERT INTO products (
-        id, store_id, category_id, collection_id, code, name, description, 
-        size, color, brand, purchase_price, rental_price, 
-        status, is_featured
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `;
+    const created = await prisma.product.create({
+      data: {
+        store_id,
+        category_id: category_id || null,
+        collection_id: collection_id || null,
+        code,
+        name,
+        description: description || null,
+        size: size || null,
+        color: color || null,
+        brand: brand || null,
+        purchase_price: purchase_price || 0,
+        rental_price: rental_price || 0,
+        status: status || 'available',
+        is_featured: Boolean(is_featured),
+      },
+    });
 
-    await db.query(sql, [
-      id,
-      store_id,
-      category_id || null,
-      collection_id || null,
-      code,
-      name,
-      description || null,
-      size || null,
-      color || null,
-      brand || null,
-      purchase_price || 0,
-      rental_price || 0,
-      status || 'available',
-      is_featured ? 1 : 0,
-    ]);
-
-    return id;
+    return created.id;
   }
 
-  static async update(id, data, connection = null) {
-    const fields = [];
-    const values = [];
+  static async update(id, data, tx = null) {
+    const client = tx || prisma;
+    const fields = {};
 
     const allowedFields = [
       'category_id',
@@ -217,25 +199,19 @@ class ProductModel {
 
     for (const field of allowedFields) {
       if (data[field] !== undefined) {
-        fields.push(`${field} = ?`);
-        values.push(data[field]);
+        fields[field] = field === 'is_featured' ? Boolean(data[field]) : data[field];
       }
     }
 
-    if (fields.length === 0) return false;
+    if (Object.keys(fields).length === 0) return false;
 
-    values.push(id);
-    const sql = `UPDATE products SET ${fields.join(', ')} WHERE id = ?`;
-
-    const executor = connection || db;
-    const [result] = await executor.query(sql, values);
-    return result.affectedRows > 0;
+    const result = await client.product.updateMany({ where: { id }, data: fields });
+    return result.count > 0;
   }
 
   static async delete(id) {
-    const sql = 'DELETE FROM products WHERE id = ?';
-    const [result] = await db.query(sql, [id]);
-    return result.affectedRows > 0;
+    const result = await prisma.product.deleteMany({ where: { id } });
+    return result.count > 0;
   }
 }
 

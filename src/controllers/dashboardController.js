@@ -1,14 +1,15 @@
-const db = require('../config/database');
+const { Prisma } = require('@prisma/client');
+const prisma = require('../config/prisma');
 
 const RENTAL_STATUSES = ['budget', 'reserved', 'picked_up', 'returned', 'late', 'cancelled'];
 const REVENUE_MONTHS = 6;
 const DEFAULT_PERIOD = 'all';
 
 const PERIOD_START_SQL = {
-  current_month: "DATE_FORMAT(CURDATE(), '%Y-%m-01')",
-  last_3_months: "DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 2 MONTH), '%Y-%m-01')",
-  last_6_months: "DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 5 MONTH), '%Y-%m-01')",
-  current_year: "DATE_FORMAT(CURDATE(), '%Y-01-01')",
+  current_month: "DATE_TRUNC('month', CURRENT_DATE)",
+  last_3_months: "DATE_TRUNC('month', CURRENT_DATE - INTERVAL '2 months')",
+  last_6_months: "DATE_TRUNC('month', CURRENT_DATE - INTERVAL '5 months')",
+  current_year: "DATE_TRUNC('year', CURRENT_DATE)",
 };
 
 const PERIOD_MONTHS = {
@@ -21,20 +22,20 @@ const PERIOD_MONTHS = {
 
 const PERIOD_COMPARISON = {
   current_month: {
-    previousStart: "DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 1 MONTH), '%Y-%m-01')",
-    previousEnd: "DATE_FORMAT(CURDATE(), '%Y-%m-01')",
+    previousStart: "DATE_TRUNC('month', CURRENT_DATE - INTERVAL '1 month')",
+    previousEnd: "DATE_TRUNC('month', CURRENT_DATE)",
   },
   last_3_months: {
-    previousStart: "DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 5 MONTH), '%Y-%m-01')",
-    previousEnd: "DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 2 MONTH), '%Y-%m-01')",
+    previousStart: "DATE_TRUNC('month', CURRENT_DATE - INTERVAL '5 months')",
+    previousEnd: "DATE_TRUNC('month', CURRENT_DATE - INTERVAL '2 months')",
   },
   last_6_months: {
-    previousStart: "DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 11 MONTH), '%Y-%m-01')",
-    previousEnd: "DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 5 MONTH), '%Y-%m-01')",
+    previousStart: "DATE_TRUNC('month', CURRENT_DATE - INTERVAL '11 months')",
+    previousEnd: "DATE_TRUNC('month', CURRENT_DATE - INTERVAL '5 months')",
   },
   current_year: {
-    previousStart: "DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 1 YEAR), '%Y-01-01')",
-    previousEnd: "DATE_FORMAT(CURDATE(), '%Y-01-01')",
+    previousStart: "DATE_TRUNC('year', CURRENT_DATE - INTERVAL '1 year')",
+    previousEnd: "DATE_TRUNC('year', CURRENT_DATE)",
   },
 };
 
@@ -55,10 +56,15 @@ const normalizePeriod = (period) => {
   return DEFAULT_PERIOD;
 };
 
+// All fragments built here come from hardcoded maps/columns, never from user
+// input, so Prisma.raw is safe (values are still sent as parameters).
 const buildPeriodFilter = (column, period) => {
   const startExpression = PERIOD_START_SQL[normalizePeriod(period)];
-  return startExpression ? `AND ${column} >= ${startExpression}` : '';
+  return startExpression ? Prisma.raw(`AND ${column} >= ${startExpression}`) : Prisma.empty;
 };
+
+const buildStoreFilter = (column, storeId) =>
+  storeId ? Prisma.sql`AND ${Prisma.raw(column)} = ${storeId}` : Prisma.empty;
 
 const getPeriodMonths = (period) => PERIOD_MONTHS[normalizePeriod(period)] || REVENUE_MONTHS;
 
@@ -109,10 +115,10 @@ const formatRevenueByMonth = (rows, months = REVENUE_MONTHS) => {
 const getRevenueTotals = async (storeId, period) => {
   const normalizedPeriod = normalizePeriod(period);
   const comparisonRange = PERIOD_COMPARISON[normalizedPeriod];
-  const storeFilter = storeId ? 'AND r.store_id = ?' : '';
+  const storeFilter = buildStoreFilter('r.store_id', storeId);
   const periodFilter = buildPeriodFilter('p.paid_at', normalizedPeriod);
   const previousSelect = comparisonRange
-    ? `,
+    ? Prisma.raw(`,
        COALESCE(
          SUM(
            CASE
@@ -123,30 +129,28 @@ const getRevenueTotals = async (storeId, period) => {
            END
          ),
          0
-       ) AS previous`
-    : `,
-       NULL AS previous`;
-  const params = storeId ? [storeId] : [];
+       ) AS previous`)
+    : Prisma.raw(`,
+       NULL AS previous`);
 
-  const [rows] = await db.query(
-    `SELECT
-       COALESCE(SUM(p.amount), 0) AS total,
-       COALESCE(
-         SUM(
-           CASE
-             WHEN DATE_FORMAT(p.paid_at, '%Y-%m') = DATE_FORMAT(CURDATE(), '%Y-%m')
-             THEN p.amount
-             ELSE 0
-           END
-         ),
-         0
-       ) AS current_month
-       ${previousSelect}
-     FROM payments p
-     JOIN rentals r ON r.id = p.rental_id
-     WHERE p.status = 'confirmed' ${storeFilter} ${periodFilter}`,
-    params,
-  );
+  const rows = await prisma.$queryRaw`
+    SELECT
+      COALESCE(SUM(p.amount), 0) AS total,
+      COALESCE(
+        SUM(
+          CASE
+            WHEN TO_CHAR(p.paid_at, 'YYYY-MM') = TO_CHAR(CURRENT_DATE, 'YYYY-MM')
+            THEN p.amount
+            ELSE 0
+          END
+        ),
+        0
+      ) AS current_month
+      ${previousSelect}
+    FROM payments p
+    JOIN rentals r ON r.id = p.rental_id
+    WHERE p.status = 'confirmed' ${storeFilter} ${periodFilter}
+  `;
 
   const totalRevenue = toNumber(rows[0]?.total);
   const previousRevenue = comparisonRange ? toNumber(rows[0]?.previous) : null;
@@ -164,30 +168,25 @@ const getRevenueTotals = async (storeId, period) => {
 };
 
 const getRentalCounts = async (storeId, period) => {
-  const storeFilter = storeId ? 'AND store_id = ?' : '';
+  const storeFilter = buildStoreFilter('store_id', storeId);
   const periodFilter = buildPeriodFilter('created_at', period);
-  const params = storeId ? [storeId] : [];
 
-  const [rows] = await db.query(
-    `SELECT
-       COALESCE(
-         SUM(CASE WHEN status NOT IN ('budget', 'cancelled') THEN 1 ELSE 0 END),
-         0
-       ) AS total,
-       COALESCE(SUM(status IN ('reserved', 'picked_up', 'late')), 0) AS active,
-       COALESCE(
-         SUM(
-           CASE
-             WHEN status NOT IN ('budget', 'cancelled') THEN total_amount
-             ELSE 0
-           END
-         ),
-         0
-       ) AS contracted_revenue
-     FROM rentals
-     WHERE 1 = 1 ${storeFilter} ${periodFilter}`,
-    params,
-  );
+  const rows = await prisma.$queryRaw`
+    SELECT
+      COUNT(*) FILTER (WHERE status NOT IN ('budget', 'cancelled')) AS total,
+      COUNT(*) FILTER (WHERE status IN ('reserved', 'picked_up', 'late')) AS active,
+      COALESCE(
+        SUM(
+          CASE
+            WHEN status NOT IN ('budget', 'cancelled') THEN total_amount
+            ELSE 0
+          END
+        ),
+        0
+      ) AS contracted_revenue
+    FROM rentals
+    WHERE TRUE ${storeFilter} ${periodFilter}
+  `;
 
   return {
     total_rentals: toNumber(rows[0]?.total),
@@ -197,59 +196,53 @@ const getRentalCounts = async (storeId, period) => {
 };
 
 const getRentalStatusBreakdown = async (storeId, period) => {
-  const storeFilter = storeId ? 'AND store_id = ?' : '';
+  const storeFilter = buildStoreFilter('store_id', storeId);
   const periodFilter = buildPeriodFilter('created_at', period);
-  const params = storeId ? [storeId] : [];
 
-  const [rows] = await db.query(
-    `SELECT status, COUNT(*) AS count
-     FROM rentals
-     WHERE 1 = 1 ${storeFilter} ${periodFilter}
-     GROUP BY status`,
-    params,
-  );
+  const rows = await prisma.$queryRaw`
+    SELECT status, COUNT(*) AS count
+    FROM rentals
+    WHERE TRUE ${storeFilter} ${periodFilter}
+    GROUP BY status
+  `;
 
   return formatStatusBreakdown(rows);
 };
 
 const getPendingReceivables = async (storeId, period) => {
-  const storeFilter = storeId ? 'AND r.store_id = ?' : '';
+  const storeFilter = buildStoreFilter('r.store_id', storeId);
   const periodFilter = buildPeriodFilter('r.created_at', period);
-  const params = storeId ? [storeId] : [];
 
-  const [rows] = await db.query(
-    `SELECT
-       COALESCE(SUM(GREATEST(r.total_amount - COALESCE(paid.total_paid, 0), 0)), 0) AS pending
-     FROM rentals r
-     LEFT JOIN (
-       SELECT rental_id, SUM(amount) AS total_paid
-       FROM payments
-       WHERE status = 'confirmed'
-       GROUP BY rental_id
-     ) paid ON paid.rental_id = r.id
-     WHERE r.status NOT IN ('budget', 'cancelled') ${storeFilter} ${periodFilter}`,
-    params,
-  );
+  const rows = await prisma.$queryRaw`
+    SELECT
+      COALESCE(SUM(GREATEST(r.total_amount - COALESCE(paid.total_paid, 0), 0)), 0) AS pending
+    FROM rentals r
+    LEFT JOIN (
+      SELECT rental_id, SUM(amount) AS total_paid
+      FROM payments
+      WHERE status = 'confirmed'
+      GROUP BY rental_id
+    ) paid ON paid.rental_id = r.id
+    WHERE r.status NOT IN ('budget', 'cancelled') ${storeFilter} ${periodFilter}
+  `;
 
   return toNumber(rows[0]?.pending);
 };
 
 const getOverdueReceivables = async (storeId, period) => {
-  const storeFilter = storeId ? 'AND r.store_id = ?' : '';
+  const storeFilter = buildStoreFilter('r.store_id', storeId);
   const periodFilter = buildPeriodFilter('r.created_at', period);
-  const params = storeId ? [storeId] : [];
 
-  const [rows] = await db.query(
-    `SELECT
-       COALESCE(SUM(GREATEST(i.value - i.amount_paid, 0)), 0) AS overdue_amount,
-       COUNT(*) AS overdue_installments
-     FROM installments i
-     JOIN rentals r ON r.id = i.rental_id
-     WHERE i.status IN ('pending', 'partially_paid', 'overdue')
-       AND i.due_date < CURDATE()
-       AND r.status <> 'cancelled' ${storeFilter} ${periodFilter}`,
-    params,
-  );
+  const rows = await prisma.$queryRaw`
+    SELECT
+      COALESCE(SUM(GREATEST(i.value - i.amount_paid, 0)), 0) AS overdue_amount,
+      COUNT(*) AS overdue_installments
+    FROM installments i
+    JOIN rentals r ON r.id = i.rental_id
+    WHERE i.status IN ('pending', 'partially_paid', 'overdue')
+      AND i.due_date < CURRENT_DATE
+      AND r.status <> 'cancelled' ${storeFilter} ${periodFilter}
+  `;
 
   return {
     overdue_receivables: toNumber(rows[0]?.overdue_amount),
@@ -258,25 +251,23 @@ const getOverdueReceivables = async (storeId, period) => {
 };
 
 const getReceivablesForecast = async (storeId, months = 6) => {
-  const storeFilter = storeId ? 'AND r.store_id = ?' : '';
-  const params = storeId ? [storeId] : [];
+  const storeFilter = buildStoreFilter('r.store_id', storeId);
 
-  const [rows] = await db.query(
-    `SELECT
-       DATE_FORMAT(i.due_date, '%Y-%m') AS month,
-       COUNT(*) AS count,
-       COALESCE(SUM(GREATEST(i.value - i.amount_paid, 0)), 0) AS total
-     FROM installments i
-     JOIN rentals r ON r.id = i.rental_id
-     WHERE i.status IN ('pending', 'partially_paid', 'overdue')
-       AND r.status <> 'cancelled'
-       AND i.due_date >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
-       AND i.due_date < DATE_ADD(DATE_FORMAT(CURDATE(), '%Y-%m-01'), INTERVAL ${months} MONTH)
-       ${storeFilter}
-     GROUP BY month
-     ORDER BY month ASC`,
-    params,
-  );
+  const rows = await prisma.$queryRaw`
+    SELECT
+      TO_CHAR(i.due_date, 'YYYY-MM') AS month,
+      COUNT(*) AS count,
+      COALESCE(SUM(GREATEST(i.value - i.amount_paid, 0)), 0) AS total
+    FROM installments i
+    JOIN rentals r ON r.id = i.rental_id
+    WHERE i.status IN ('pending', 'partially_paid', 'overdue')
+      AND r.status <> 'cancelled'
+      AND i.due_date >= DATE_TRUNC('month', CURRENT_DATE)
+      AND i.due_date < DATE_TRUNC('month', CURRENT_DATE) + (INTERVAL '1 month' * ${months})
+      ${storeFilter}
+    GROUP BY month
+    ORDER BY month ASC
+  `;
 
   const forecast = new Map(
     rows.map((row) => [
@@ -296,47 +287,40 @@ const getReceivablesForecast = async (storeId, months = 6) => {
 };
 
 const getRevenueByMonth = async (storeId, period) => {
-  const storeFilter = storeId ? 'AND r.store_id = ?' : '';
-  const params = storeId ? [storeId] : [];
+  const storeFilter = buildStoreFilter('r.store_id', storeId);
   const months = getPeriodMonths(period);
 
-  const [rows] = await db.query(
-    `SELECT
-       DATE_FORMAT(p.paid_at, '%Y-%m') AS month,
-       COALESCE(SUM(p.amount), 0) AS revenue
-     FROM payments p
-     JOIN rentals r ON r.id = p.rental_id
-     WHERE p.status = 'confirmed'
-       AND p.paid_at >= DATE_FORMAT(
-         DATE_SUB(CURDATE(), INTERVAL ${months - 1} MONTH),
-         '%Y-%m-01'
-       )
-       ${storeFilter}
-     GROUP BY month
-     ORDER BY month ASC`,
-    params,
-  );
+  const rows = await prisma.$queryRaw`
+    SELECT
+      TO_CHAR(p.paid_at, 'YYYY-MM') AS month,
+      COALESCE(SUM(p.amount), 0) AS revenue
+    FROM payments p
+    JOIN rentals r ON r.id = p.rental_id
+    WHERE p.status = 'confirmed'
+      AND p.paid_at >= DATE_TRUNC('month', CURRENT_DATE - (INTERVAL '1 month' * ${months - 1}))
+      ${storeFilter}
+    GROUP BY month
+    ORDER BY month ASC
+  `;
 
   return formatRevenueByMonth(rows, months);
 };
 
 const getPaymentsByMethod = async (storeId, period) => {
-  const storeFilter = storeId ? 'AND r.store_id = ?' : '';
+  const storeFilter = buildStoreFilter('r.store_id', storeId);
   const periodFilter = buildPeriodFilter('p.paid_at', period);
-  const params = storeId ? [storeId] : [];
 
-  const [rows] = await db.query(
-    `SELECT
-       p.payment_method,
-       COUNT(*) AS count,
-       COALESCE(SUM(p.amount), 0) AS total
-     FROM payments p
-     JOIN rentals r ON r.id = p.rental_id
-     WHERE p.status = 'confirmed' ${storeFilter} ${periodFilter}
-     GROUP BY p.payment_method
-     ORDER BY total DESC`,
-    params,
-  );
+  const rows = await prisma.$queryRaw`
+    SELECT
+      p.payment_method,
+      COUNT(*) AS count,
+      COALESCE(SUM(p.amount), 0) AS total
+    FROM payments p
+    JOIN rentals r ON r.id = p.rental_id
+    WHERE p.status = 'confirmed' ${storeFilter} ${periodFilter}
+    GROUP BY p.payment_method
+    ORDER BY total DESC
+  `;
 
   return rows.map((row) => ({
     payment_method: row.payment_method,
@@ -346,21 +330,20 @@ const getPaymentsByMethod = async (storeId, period) => {
 };
 
 const getTodayReceipts = async (storeId) => {
-  const [rows] = await db.query(
-    `SELECT
-       p.payment_method,
-       COUNT(*) AS count,
-       COALESCE(SUM(p.amount), 0) AS total
-     FROM payments p
-     JOIN rentals r ON r.id = p.rental_id
-     WHERE p.status = 'confirmed'
-       AND r.store_id = ?
-       AND p.paid_at >= CURDATE()
-       AND p.paid_at < DATE_ADD(CURDATE(), INTERVAL 1 DAY)
-     GROUP BY p.payment_method
-     ORDER BY total DESC`,
-    [storeId],
-  );
+  const rows = await prisma.$queryRaw`
+    SELECT
+      p.payment_method,
+      COUNT(*) AS count,
+      COALESCE(SUM(p.amount), 0) AS total
+    FROM payments p
+    JOIN rentals r ON r.id = p.rental_id
+    WHERE p.status = 'confirmed'
+      AND r.store_id = ${storeId}
+      AND p.paid_at >= CURRENT_DATE
+      AND p.paid_at < CURRENT_DATE + INTERVAL '1 day'
+    GROUP BY p.payment_method
+    ORDER BY total DESC
+  `;
 
   const byMethod = rows.map((row) => ({
     payment_method: row.payment_method,
@@ -376,12 +359,12 @@ const getTodayReceipts = async (storeId) => {
 };
 
 const getStoreCounts = async () => {
-  const [rows] = await db.query(
-    `SELECT
-       COUNT(*) AS total,
-       COALESCE(SUM(is_active = 1), 0) AS active
-     FROM stores`,
-  );
+  const rows = await prisma.$queryRaw`
+    SELECT
+      COUNT(*) AS total,
+      COUNT(*) FILTER (WHERE is_active) AS active
+    FROM stores
+  `;
 
   return {
     total_stores: toNumber(rows[0]?.total),
@@ -390,7 +373,9 @@ const getStoreCounts = async () => {
 };
 
 const getCustomerCount = async () => {
-  const [rows] = await db.query('SELECT COUNT(*) AS total FROM customers WHERE deleted_at IS NULL');
+  const rows = await prisma.$queryRaw`
+    SELECT COUNT(*) AS total FROM customers WHERE deleted_at IS NULL
+  `;
 
   return toNumber(rows[0]?.total);
 };
@@ -398,36 +383,34 @@ const getCustomerCount = async () => {
 const getStoreCustomerCount = async (storeId, period) => {
   const periodFilter = buildPeriodFilter('created_at', period);
 
-  const [rows] = await db.query(
-    `SELECT COUNT(DISTINCT customer_id) AS total
-     FROM rentals
-     WHERE store_id = ? AND status <> 'cancelled' ${periodFilter}`,
-    [storeId],
-  );
+  const rows = await prisma.$queryRaw`
+    SELECT COUNT(DISTINCT customer_id) AS total
+    FROM rentals
+    WHERE store_id = ${storeId} AND status <> 'cancelled' ${periodFilter}
+  `;
 
   return toNumber(rows[0]?.total);
 };
 
 const getProductCount = async () => {
-  const [rows] = await db.query('SELECT COUNT(*) AS total FROM products');
+  const rows = await prisma.$queryRaw`SELECT COUNT(*) AS total FROM products`;
   return toNumber(rows[0]?.total);
 };
 
 const getStoreProductCounts = async (storeId) => {
-  const [rows] = await db.query(
-    `SELECT
-       COUNT(*) AS total,
-       COALESCE(SUM(status = 'available'), 0) AS available,
-       COALESCE(SUM(status = 'reserved'), 0) AS reserved,
-       COALESCE(SUM(status = 'rented'), 0) AS rented,
-       COALESCE(SUM(status = 'laundry'), 0) AS laundry,
-       COALESCE(SUM(status = 'maintenance'), 0) AS maintenance,
-       COALESCE(SUM(status = 'transferring'), 0) AS transferring,
-       COALESCE(SUM(status = 'discarded'), 0) AS discarded
-     FROM products
-     WHERE store_id = ?`,
-    [storeId],
-  );
+  const rows = await prisma.$queryRaw`
+    SELECT
+      COUNT(*) AS total,
+      COUNT(*) FILTER (WHERE status = 'available') AS available,
+      COUNT(*) FILTER (WHERE status = 'reserved') AS reserved,
+      COUNT(*) FILTER (WHERE status = 'rented') AS rented,
+      COUNT(*) FILTER (WHERE status = 'laundry') AS laundry,
+      COUNT(*) FILTER (WHERE status = 'maintenance') AS maintenance,
+      COUNT(*) FILTER (WHERE status = 'transferring') AS transferring,
+      COUNT(*) FILTER (WHERE status = 'discarded') AS discarded
+    FROM products
+    WHERE store_id = ${storeId}
+  `;
 
   const totalProducts = toNumber(rows[0]?.total);
   const availableProducts = toNumber(rows[0]?.available);
@@ -461,85 +444,85 @@ const getStorePerformance = async (period) => {
   const rentalPeriodFilter = buildPeriodFilter('r.created_at', period);
   const paymentPeriodFilter = buildPeriodFilter('p.paid_at', period);
 
-  const [rows] = await db.query(
-    `SELECT
-       s.id,
-       s.name,
-       s.is_active,
-       (
-         SELECT a.city
-         FROM addresses a
-         WHERE a.store_id = s.id
-         ORDER BY a.is_default DESC, a.created_at ASC
-         LIMIT 1
-       ) AS city,
-       (
-         SELECT a.state
-         FROM addresses a
-         WHERE a.store_id = s.id
-         ORDER BY a.is_default DESC, a.created_at ASC
-         LIMIT 1
-       ) AS state,
-       (
-         SELECT COUNT(*)
-         FROM rentals r
-         WHERE r.store_id = s.id
-           AND r.status NOT IN ('budget', 'cancelled')
-           ${rentalPeriodFilter}
-       ) AS total_rentals,
-       (
-         SELECT COUNT(*)
-         FROM rentals r
-         WHERE r.store_id = s.id AND r.status IN ('reserved', 'picked_up', 'late')
-         ${rentalPeriodFilter}
-       ) AS active_rentals,
-       (
-         SELECT COALESCE(SUM(p.amount), 0)
-         FROM payments p
-         JOIN rentals r ON r.id = p.rental_id
-         WHERE r.store_id = s.id AND p.status = 'confirmed' ${paymentPeriodFilter}
-       ) AS revenue,
-       (
-         SELECT COALESCE(SUM(r.total_amount), 0)
-         FROM rentals r
-         WHERE r.store_id = s.id
-           AND r.status NOT IN ('budget', 'cancelled')
-           ${rentalPeriodFilter}
-       ) AS contracted_value,
-       (
-         SELECT COUNT(*)
-         FROM products pr
-         WHERE pr.store_id = s.id
-       ) AS total_products,
-       (
-         SELECT COUNT(*)
-         FROM products pr
-         WHERE pr.store_id = s.id AND pr.status <> 'discarded'
-       ) AS active_products,
-       (
-         SELECT COUNT(*)
-         FROM products pr
-         WHERE pr.store_id = s.id AND pr.status IN ('reserved', 'rented')
-       ) AS occupied_products,
-       (
-         SELECT COALESCE(SUM(ri.quantity), 0)
-         FROM rental_items ri
-         JOIN rentals r ON r.id = ri.rental_id
-         WHERE r.store_id = s.id
-           AND r.status NOT IN ('budget', 'cancelled')
-           ${rentalPeriodFilter}
-       ) AS items_rented,
-       (
-         SELECT COUNT(DISTINCT r.customer_id)
-         FROM rentals r
-         WHERE r.store_id = s.id
-           AND r.status NOT IN ('budget', 'cancelled')
-           ${rentalPeriodFilter}
-       ) AS total_customers
-     FROM stores s
-     WHERE s.is_active = 1
-     ORDER BY s.name ASC`,
-  );
+  const rows = await prisma.$queryRaw`
+    SELECT
+      s.id,
+      s.name,
+      s.is_active,
+      (
+        SELECT a.city
+        FROM addresses a
+        WHERE a.store_id = s.id
+        ORDER BY a.is_default DESC, a.created_at ASC
+        LIMIT 1
+      ) AS city,
+      (
+        SELECT a.state
+        FROM addresses a
+        WHERE a.store_id = s.id
+        ORDER BY a.is_default DESC, a.created_at ASC
+        LIMIT 1
+      ) AS state,
+      (
+        SELECT COUNT(*)
+        FROM rentals r
+        WHERE r.store_id = s.id
+          AND r.status NOT IN ('budget', 'cancelled')
+          ${rentalPeriodFilter}
+      ) AS total_rentals,
+      (
+        SELECT COUNT(*)
+        FROM rentals r
+        WHERE r.store_id = s.id AND r.status IN ('reserved', 'picked_up', 'late')
+        ${rentalPeriodFilter}
+      ) AS active_rentals,
+      (
+        SELECT COALESCE(SUM(p.amount), 0)
+        FROM payments p
+        JOIN rentals r ON r.id = p.rental_id
+        WHERE r.store_id = s.id AND p.status = 'confirmed' ${paymentPeriodFilter}
+      ) AS revenue,
+      (
+        SELECT COALESCE(SUM(r.total_amount), 0)
+        FROM rentals r
+        WHERE r.store_id = s.id
+          AND r.status NOT IN ('budget', 'cancelled')
+          ${rentalPeriodFilter}
+      ) AS contracted_value,
+      (
+        SELECT COUNT(*)
+        FROM products pr
+        WHERE pr.store_id = s.id
+      ) AS total_products,
+      (
+        SELECT COUNT(*)
+        FROM products pr
+        WHERE pr.store_id = s.id AND pr.status <> 'discarded'
+      ) AS active_products,
+      (
+        SELECT COUNT(*)
+        FROM products pr
+        WHERE pr.store_id = s.id AND pr.status IN ('reserved', 'rented')
+      ) AS occupied_products,
+      (
+        SELECT COALESCE(SUM(ri.quantity), 0)
+        FROM rental_items ri
+        JOIN rentals r ON r.id = ri.rental_id
+        WHERE r.store_id = s.id
+          AND r.status NOT IN ('budget', 'cancelled')
+          ${rentalPeriodFilter}
+      ) AS items_rented,
+      (
+        SELECT COUNT(DISTINCT r.customer_id)
+        FROM rentals r
+        WHERE r.store_id = s.id
+          AND r.status NOT IN ('budget', 'cancelled')
+          ${rentalPeriodFilter}
+      ) AS total_customers
+    FROM stores s
+    WHERE s.is_active
+    ORDER BY s.name ASC
+  `;
 
   return rows.map((row) => {
     const totalRentals = toNumber(row.total_rentals);
@@ -572,28 +555,26 @@ const getStorePerformance = async (period) => {
 };
 
 const getTopProducts = async (storeId, period) => {
-  const storeFilter = storeId ? 'AND r.store_id = ?' : '';
+  const storeFilter = buildStoreFilter('r.store_id', storeId);
   const periodFilter = buildPeriodFilter('r.created_at', period);
-  const params = storeId ? [storeId] : [];
 
-  const [rows] = await db.query(
-    `SELECT
-       p.id,
-       p.code,
-       p.name,
-       s.name AS store_name,
-       COALESCE(SUM(ri.quantity), 0) AS rentals,
-       COALESCE(SUM(ri.quantity * ri.unit_price), 0) AS revenue
-     FROM rental_items ri
-     JOIN rentals r ON r.id = ri.rental_id
-     JOIN products p ON p.id = ri.product_id
-     JOIN stores s ON s.id = r.store_id
-     WHERE r.status NOT IN ('budget', 'cancelled') ${storeFilter} ${periodFilter}
-     GROUP BY p.id, p.code, p.name, s.name
-     ORDER BY rentals DESC, revenue DESC
-     LIMIT 5`,
-    params,
-  );
+  const rows = await prisma.$queryRaw`
+    SELECT
+      p.id,
+      p.code,
+      p.name,
+      s.name AS store_name,
+      COALESCE(SUM(ri.quantity), 0) AS rentals,
+      COALESCE(SUM(ri.quantity * ri.unit_price), 0) AS revenue
+    FROM rental_items ri
+    JOIN rentals r ON r.id = ri.rental_id
+    JOIN products p ON p.id = ri.product_id
+    JOIN stores s ON s.id = r.store_id
+    WHERE r.status NOT IN ('budget', 'cancelled') ${storeFilter} ${periodFilter}
+    GROUP BY p.id, p.code, p.name, s.name
+    ORDER BY rentals DESC, revenue DESC
+    LIMIT 5
+  `;
 
   return rows.map((row) => ({
     id: row.id,
@@ -606,28 +587,26 @@ const getTopProducts = async (storeId, period) => {
 };
 
 const getTopCollections = async (storeId, period) => {
-  const storeFilter = storeId ? 'AND r.store_id = ?' : '';
+  const storeFilter = buildStoreFilter('r.store_id', storeId);
   const periodFilter = buildPeriodFilter('r.created_at', period);
-  const params = storeId ? [storeId] : [];
 
-  const [rows] = await db.query(
-    `SELECT
-       c.id,
-       c.name,
-       s.name AS store_name,
-       COALESCE(SUM(ri.quantity), 0) AS rentals,
-       COALESCE(SUM(ri.quantity * ri.unit_price), 0) AS revenue
-     FROM rental_items ri
-     JOIN rentals r ON r.id = ri.rental_id
-     JOIN products p ON p.id = ri.product_id
-     JOIN collections c ON c.id = p.collection_id
-     JOIN stores s ON s.id = r.store_id
-     WHERE r.status NOT IN ('budget', 'cancelled') ${storeFilter} ${periodFilter}
-     GROUP BY c.id, c.name, s.name
-     ORDER BY rentals DESC, revenue DESC
-     LIMIT 5`,
-    params,
-  );
+  const rows = await prisma.$queryRaw`
+    SELECT
+      c.id,
+      c.name,
+      s.name AS store_name,
+      COALESCE(SUM(ri.quantity), 0) AS rentals,
+      COALESCE(SUM(ri.quantity * ri.unit_price), 0) AS revenue
+    FROM rental_items ri
+    JOIN rentals r ON r.id = ri.rental_id
+    JOIN products p ON p.id = ri.product_id
+    JOIN collections c ON c.id = p.collection_id
+    JOIN stores s ON s.id = r.store_id
+    WHERE r.status NOT IN ('budget', 'cancelled') ${storeFilter} ${periodFilter}
+    GROUP BY c.id, c.name, s.name
+    ORDER BY rentals DESC, revenue DESC
+    LIMIT 5
+  `;
 
   return rows.map((row) => ({
     id: row.id,
@@ -639,28 +618,26 @@ const getTopCollections = async (storeId, period) => {
 };
 
 const getRecentRentals = async (storeId, period) => {
-  const storeFilter = storeId ? 'WHERE r.store_id = ?' : 'WHERE 1 = 1';
+  const storeFilter = storeId ? Prisma.sql`WHERE r.store_id = ${storeId}` : Prisma.sql`WHERE TRUE`;
   const periodFilter = buildPeriodFilter('r.created_at', period);
-  const params = storeId ? [storeId] : [];
 
-  const [rows] = await db.query(
-    `SELECT
-       r.id,
-       r.status,
-       r.total_amount,
-       r.start_date,
-       r.end_date_scheduled,
-       r.created_at,
-       c.name AS customer_name,
-       s.name AS store_name
-     FROM rentals r
-     JOIN customers c ON c.id = r.customer_id
-     JOIN stores s ON s.id = r.store_id
-     ${storeFilter} ${periodFilter}
-     ORDER BY r.created_at DESC
-     LIMIT 10`,
-    params,
-  );
+  const rows = await prisma.$queryRaw`
+    SELECT
+      r.id,
+      r.status,
+      r.total_amount,
+      r.start_date,
+      r.end_date_scheduled,
+      r.created_at,
+      c.name AS customer_name,
+      s.name AS store_name
+    FROM rentals r
+    JOIN customers c ON c.id = r.customer_id
+    JOIN stores s ON s.id = r.store_id
+    ${storeFilter} ${periodFilter}
+    ORDER BY r.created_at DESC
+    LIMIT 10
+  `;
 
   return rows.map((row) => ({
     ...row,
@@ -669,32 +646,31 @@ const getRecentRentals = async (storeId, period) => {
 };
 
 const getUpcomingRentals = async (storeId) => {
-  const [rows] = await db.query(
-    `SELECT
-       r.id,
-       r.status,
-       r.total_amount,
-       c.name AS customer_name,
-       CASE WHEN r.status = 'reserved' THEN 'pickup' ELSE 'return' END AS event_type,
-       CASE
-         WHEN r.status = 'reserved' THEN r.start_date
-         ELSE r.end_date_scheduled
-       END AS event_date
-     FROM rentals r
-     JOIN customers c ON c.id = r.customer_id
-     WHERE r.store_id = ?
-       AND (
-         (r.status = 'reserved' AND r.start_date BETWEEN NOW() AND DATE_ADD(NOW(), INTERVAL 7 DAY))
-         OR
-         (
-           r.status IN ('picked_up', 'late')
-           AND r.end_date_scheduled BETWEEN NOW() AND DATE_ADD(NOW(), INTERVAL 7 DAY)
-         )
-       )
-     ORDER BY event_date ASC
-     LIMIT 10`,
-    [storeId],
-  );
+  const rows = await prisma.$queryRaw`
+    SELECT
+      r.id,
+      r.status,
+      r.total_amount,
+      c.name AS customer_name,
+      CASE WHEN r.status = 'reserved' THEN 'pickup' ELSE 'return' END AS event_type,
+      CASE
+        WHEN r.status = 'reserved' THEN r.start_date
+        ELSE r.end_date_scheduled
+      END AS event_date
+    FROM rentals r
+    JOIN customers c ON c.id = r.customer_id
+    WHERE r.store_id = ${storeId}
+      AND (
+        (r.status = 'reserved' AND r.start_date BETWEEN NOW() AND NOW() + INTERVAL '7 days')
+        OR
+        (
+          r.status IN ('picked_up', 'late')
+          AND r.end_date_scheduled BETWEEN NOW() AND NOW() + INTERVAL '7 days'
+        )
+      )
+    ORDER BY event_date ASC
+    LIMIT 10
+  `;
 
   return rows.map((row) => ({
     ...row,
@@ -703,48 +679,47 @@ const getUpcomingRentals = async (storeId) => {
 };
 
 const getTodayOperations = async (storeId) => {
-  const [rows] = await db.query(
-    `SELECT
-       operations.id,
-       operations.status,
-       operations.total_amount,
-       operations.customer_name,
-       operations.event_type,
-       operations.event_date
-     FROM (
-       SELECT
-         r.id,
-         r.status,
-         r.total_amount,
-         c.name AS customer_name,
-         'pickup' AS event_type,
-         r.start_date AS event_date
-       FROM rentals r
-       JOIN customers c ON c.id = r.customer_id
-       WHERE r.store_id = ?
-         AND r.start_date >= CURDATE()
-         AND r.start_date < DATE_ADD(CURDATE(), INTERVAL 1 DAY)
-         AND r.status IN ('reserved', 'picked_up', 'late', 'returned')
+  const rows = await prisma.$queryRaw`
+    SELECT
+      operations.id,
+      operations.status,
+      operations.total_amount,
+      operations.customer_name,
+      operations.event_type,
+      operations.event_date
+    FROM (
+      SELECT
+        r.id,
+        r.status,
+        r.total_amount,
+        c.name AS customer_name,
+        'pickup' AS event_type,
+        r.start_date AS event_date
+      FROM rentals r
+      JOIN customers c ON c.id = r.customer_id
+      WHERE r.store_id = ${storeId}
+        AND r.start_date >= CURRENT_DATE
+        AND r.start_date < CURRENT_DATE + INTERVAL '1 day'
+        AND r.status IN ('reserved', 'picked_up', 'late', 'returned')
 
-       UNION ALL
+      UNION ALL
 
-       SELECT
-         r.id,
-         r.status,
-         r.total_amount,
-         c.name AS customer_name,
-         'return' AS event_type,
-         r.end_date_scheduled AS event_date
-       FROM rentals r
-       JOIN customers c ON c.id = r.customer_id
-       WHERE r.store_id = ?
-         AND r.end_date_scheduled >= CURDATE()
-         AND r.end_date_scheduled < DATE_ADD(CURDATE(), INTERVAL 1 DAY)
-         AND r.status IN ('picked_up', 'late', 'returned')
-     ) operations
-     ORDER BY operations.event_date ASC, operations.customer_name ASC`,
-    [storeId, storeId],
-  );
+      SELECT
+        r.id,
+        r.status,
+        r.total_amount,
+        c.name AS customer_name,
+        'return' AS event_type,
+        r.end_date_scheduled AS event_date
+      FROM rentals r
+      JOIN customers c ON c.id = r.customer_id
+      WHERE r.store_id = ${storeId}
+        AND r.end_date_scheduled >= CURRENT_DATE
+        AND r.end_date_scheduled < CURRENT_DATE + INTERVAL '1 day'
+        AND r.status IN ('picked_up', 'late', 'returned')
+    ) operations
+    ORDER BY operations.event_date ASC, operations.customer_name ASC
+  `;
 
   return rows.map((row) => ({
     ...row,
@@ -753,37 +728,36 @@ const getTodayOperations = async (storeId) => {
 };
 
 const getTransferSummary = async (storeId, period) => {
-  const scopeFilter = storeId ? 'AND (t.from_store_id = ? OR t.to_store_id = ?)' : '';
-  const scopeParams = storeId ? [storeId, storeId] : [];
+  const scopeFilter = storeId
+    ? Prisma.sql`AND (t.from_store_id = ${storeId} OR t.to_store_id = ${storeId})`
+    : Prisma.empty;
   const periodFilter = buildPeriodFilter('t.requested_at', period);
 
-  const [statusResult, routeResult] = await Promise.all([
-    db.query(
-      `SELECT t.status, COUNT(*) AS count
-       FROM product_transfers t
-       WHERE 1 = 1 ${scopeFilter} ${periodFilter}
-       GROUP BY t.status`,
-      scopeParams,
-    ),
-    db.query(
-      `SELECT
-         t.from_store_id,
-         sf.name AS from_store_name,
-         t.to_store_id,
-         st.name AS to_store_name,
-         COUNT(*) AS count
-       FROM product_transfers t
-       JOIN stores sf ON sf.id = t.from_store_id
-       JOIN stores st ON st.id = t.to_store_id
-       WHERE 1 = 1 ${scopeFilter} ${periodFilter}
-       GROUP BY t.from_store_id, sf.name, t.to_store_id, st.name
-       ORDER BY count DESC
-       LIMIT 5`,
-      scopeParams,
-    ),
+  const [statusRows, routeRows] = await Promise.all([
+    prisma.$queryRaw`
+      SELECT t.status, COUNT(*) AS count
+      FROM product_transfers t
+      WHERE TRUE ${scopeFilter} ${periodFilter}
+      GROUP BY t.status
+    `,
+    prisma.$queryRaw`
+      SELECT
+        t.from_store_id,
+        sf.name AS from_store_name,
+        t.to_store_id,
+        st.name AS to_store_name,
+        COUNT(*) AS count
+      FROM product_transfers t
+      JOIN stores sf ON sf.id = t.from_store_id
+      JOIN stores st ON st.id = t.to_store_id
+      WHERE TRUE ${scopeFilter} ${periodFilter}
+      GROUP BY t.from_store_id, sf.name, t.to_store_id, st.name
+      ORDER BY count DESC
+      LIMIT 5
+    `,
   ]);
 
-  const counts = new Map(statusResult[0].map((row) => [row.status, toNumber(row.count)]));
+  const counts = new Map(statusRows.map((row) => [row.status, toNumber(row.count)]));
   const inTransit = counts.get('active') || 0;
   const completed = counts.get('completed') || 0;
   const cancelled = counts.get('cancelled') || 0;
@@ -793,7 +767,7 @@ const getTransferSummary = async (storeId, period) => {
     in_transit: inTransit,
     completed,
     cancelled,
-    routes: routeResult[0].map((row) => ({
+    routes: routeRows.map((row) => ({
       from_store_id: row.from_store_id,
       from_store_name: row.from_store_name,
       to_store_id: row.to_store_id,
@@ -804,34 +778,32 @@ const getTransferSummary = async (storeId, period) => {
 };
 
 const getInventoryInsights = async (storeId) => {
-  const storeFilter = storeId ? 'AND p.store_id = ?' : '';
-  const params = storeId ? [storeId] : [];
+  const storeFilter = buildStoreFilter('p.store_id', storeId);
 
-  const [rows] = await db.query(
-    `SELECT
-       p.id,
-       p.code,
-       p.name,
-       s.name AS store_name,
-       p.purchase_price,
-       p.status,
-       COALESCE(
-         SUM(CASE WHEN r.id IS NOT NULL THEN ri.quantity * ri.unit_price ELSE 0 END),
-         0
-       ) AS lifetime_revenue,
-       MAX(CASE WHEN r.id IS NOT NULL THEN r.start_date END) AS last_rental_at,
-       DATEDIFF(
-         CURDATE(),
-         COALESCE(MAX(CASE WHEN r.id IS NOT NULL THEN r.start_date END), p.created_at)
-       ) AS days_without_rental
-     FROM products p
-     JOIN stores s ON s.id = p.store_id
-     LEFT JOIN rental_items ri ON ri.product_id = p.id
-     LEFT JOIN rentals r ON r.id = ri.rental_id AND r.status NOT IN ('budget', 'cancelled')
-     WHERE p.status <> 'discarded' ${storeFilter}
-     GROUP BY p.id, p.code, p.name, s.name, p.purchase_price, p.status, p.created_at`,
-    params,
-  );
+  const rows = await prisma.$queryRaw`
+    SELECT
+      p.id,
+      p.code,
+      p.name,
+      s.name AS store_name,
+      p.purchase_price,
+      p.status,
+      COALESCE(
+        SUM(CASE WHEN r.id IS NOT NULL THEN ri.quantity * ri.unit_price ELSE 0 END),
+        0
+      ) AS lifetime_revenue,
+      MAX(CASE WHEN r.id IS NOT NULL THEN r.start_date END) AS last_rental_at,
+      (
+        CURRENT_DATE -
+        COALESCE(MAX(CASE WHEN r.id IS NOT NULL THEN r.start_date END), p.created_at)::date
+      ) AS days_without_rental
+    FROM products p
+    JOIN stores s ON s.id = p.store_id
+    LEFT JOIN rental_items ri ON ri.product_id = p.id
+    LEFT JOIN rentals r ON r.id = ri.rental_id AND r.status NOT IN ('budget', 'cancelled')
+    WHERE p.status <> 'discarded' ${storeFilter}
+    GROUP BY p.id, p.code, p.name, s.name, p.purchase_price, p.status, p.created_at
+  `;
 
   const products = rows.map((row) => {
     const purchasePrice = toNumber(row.purchase_price);
@@ -872,65 +844,64 @@ const getInventoryInsights = async (storeId) => {
 };
 
 const getWeekOperations = async (storeId) => {
-  const [rows] = await db.query(
-    `SELECT
-       operations.id,
-       operations.status,
-       operations.total_amount,
-       operations.customer_name,
-       operations.event_type,
-       operations.event_date
-     FROM (
-       SELECT
-         r.id,
-         r.status,
-         r.total_amount,
-         c.name AS customer_name,
-         'pickup' AS event_type,
-         r.start_date AS event_date
-       FROM rentals r
-       JOIN customers c ON c.id = r.customer_id
-       WHERE r.store_id = ?
-         AND r.start_date >= CURDATE()
-         AND r.start_date < DATE_ADD(CURDATE(), INTERVAL 7 DAY)
-         AND r.status IN ('reserved', 'picked_up', 'late', 'returned')
+  const rows = await prisma.$queryRaw`
+    SELECT
+      operations.id,
+      operations.status,
+      operations.total_amount,
+      operations.customer_name,
+      operations.event_type,
+      operations.event_date
+    FROM (
+      SELECT
+        r.id,
+        r.status,
+        r.total_amount,
+        c.name AS customer_name,
+        'pickup' AS event_type,
+        r.start_date AS event_date
+      FROM rentals r
+      JOIN customers c ON c.id = r.customer_id
+      WHERE r.store_id = ${storeId}
+        AND r.start_date >= CURRENT_DATE
+        AND r.start_date < CURRENT_DATE + INTERVAL '7 days'
+        AND r.status IN ('reserved', 'picked_up', 'late', 'returned')
 
-       UNION ALL
+      UNION ALL
 
-       SELECT
-         r.id,
-         r.status,
-         r.total_amount,
-         c.name AS customer_name,
-         'return' AS event_type,
-         r.end_date_scheduled AS event_date
-       FROM rentals r
-       JOIN customers c ON c.id = r.customer_id
-       WHERE r.store_id = ?
-         AND r.end_date_scheduled >= CURDATE()
-         AND r.end_date_scheduled < DATE_ADD(CURDATE(), INTERVAL 7 DAY)
-         AND r.status IN ('picked_up', 'late', 'returned')
+      SELECT
+        r.id,
+        r.status,
+        r.total_amount,
+        c.name AS customer_name,
+        'return' AS event_type,
+        r.end_date_scheduled AS event_date
+      FROM rentals r
+      JOIN customers c ON c.id = r.customer_id
+      WHERE r.store_id = ${storeId}
+        AND r.end_date_scheduled >= CURRENT_DATE
+        AND r.end_date_scheduled < CURRENT_DATE + INTERVAL '7 days'
+        AND r.status IN ('picked_up', 'late', 'returned')
 
-       UNION ALL
+      UNION ALL
 
-       SELECT
-         r.id,
-         r.status,
-         r.total_amount,
-         c.name AS customer_name,
-         'fitting' AS event_type,
-         r.fitting_date AS event_date
-       FROM rentals r
-       JOIN customers c ON c.id = r.customer_id
-       WHERE r.store_id = ?
-         AND r.fitting_date IS NOT NULL
-         AND r.fitting_date >= CURDATE()
-         AND r.fitting_date < DATE_ADD(CURDATE(), INTERVAL 7 DAY)
-         AND r.status IN ('reserved', 'picked_up', 'late')
-     ) operations
-     ORDER BY operations.event_date ASC, operations.customer_name ASC`,
-    [storeId, storeId, storeId],
-  );
+      SELECT
+        r.id,
+        r.status,
+        r.total_amount,
+        c.name AS customer_name,
+        'fitting' AS event_type,
+        r.fitting_date AS event_date
+      FROM rentals r
+      JOIN customers c ON c.id = r.customer_id
+      WHERE r.store_id = ${storeId}
+        AND r.fitting_date IS NOT NULL
+        AND r.fitting_date >= CURRENT_DATE
+        AND r.fitting_date < CURRENT_DATE + INTERVAL '7 days'
+        AND r.status IN ('reserved', 'picked_up', 'late')
+    ) operations
+    ORDER BY operations.event_date ASC, operations.customer_name ASC
+  `;
 
   return rows.map((row) => ({
     ...row,
@@ -939,73 +910,71 @@ const getWeekOperations = async (storeId) => {
 };
 
 const getLocalReceivables = async (storeId) => {
-  const [summaryResult, itemResult] = await Promise.all([
-    db.query(
-      `SELECT
-         COALESCE(
-           SUM(
-             CASE
-               WHEN i.due_date < CURDATE() THEN GREATEST(i.value - i.amount_paid, 0)
-               ELSE 0
-             END
-           ),
-           0
-         ) AS overdue_total,
-         COALESCE(SUM(CASE WHEN i.due_date < CURDATE() THEN 1 ELSE 0 END), 0) AS overdue_count,
-         COALESCE(
-           SUM(
-             CASE
-               WHEN i.due_date >= CURDATE() THEN GREATEST(i.value - i.amount_paid, 0)
-               ELSE 0
-             END
-           ),
-           0
-         ) AS pending_total,
-         COALESCE(SUM(CASE WHEN i.due_date >= CURDATE() THEN 1 ELSE 0 END), 0) AS pending_count
-       FROM installments i
-       JOIN rentals r ON r.id = i.rental_id
-       WHERE r.store_id = ?
-         AND r.status <> 'cancelled'
-         AND i.status IN ('pending', 'partially_paid', 'overdue')`,
-      [storeId],
-    ),
-    db.query(
-      `SELECT
-         i.id,
-         i.rental_id,
-         i.number,
-         i.total_installments,
-         i.value,
-         i.amount_paid,
-         GREATEST(i.value - i.amount_paid, 0) AS balance,
-         i.due_date,
-         i.status,
-         CASE WHEN i.due_date < CURDATE() THEN 1 ELSE 0 END AS is_overdue,
-         c.id AS customer_id,
-         c.name AS customer_name,
-         r.status AS rental_status,
-         r.start_date,
-         r.end_date_scheduled
-       FROM installments i
-       JOIN rentals r ON r.id = i.rental_id
-       JOIN customers c ON c.id = r.customer_id
-       WHERE r.store_id = ?
-         AND r.status <> 'cancelled'
-         AND i.status IN ('pending', 'partially_paid', 'overdue')
-       ORDER BY (i.due_date < CURDATE()) DESC, i.due_date ASC
-       LIMIT 20`,
-      [storeId],
-    ),
+  const [summaryRows, itemRows] = await Promise.all([
+    prisma.$queryRaw`
+      SELECT
+        COALESCE(
+          SUM(
+            CASE
+              WHEN i.due_date < CURRENT_DATE THEN GREATEST(i.value - i.amount_paid, 0)
+              ELSE 0
+            END
+          ),
+          0
+        ) AS overdue_total,
+        COUNT(*) FILTER (WHERE i.due_date < CURRENT_DATE) AS overdue_count,
+        COALESCE(
+          SUM(
+            CASE
+              WHEN i.due_date >= CURRENT_DATE THEN GREATEST(i.value - i.amount_paid, 0)
+              ELSE 0
+            END
+          ),
+          0
+        ) AS pending_total,
+        COUNT(*) FILTER (WHERE i.due_date >= CURRENT_DATE) AS pending_count
+      FROM installments i
+      JOIN rentals r ON r.id = i.rental_id
+      WHERE r.store_id = ${storeId}
+        AND r.status <> 'cancelled'
+        AND i.status IN ('pending', 'partially_paid', 'overdue')
+    `,
+    prisma.$queryRaw`
+      SELECT
+        i.id,
+        i.rental_id,
+        i.number,
+        i.total_installments,
+        i.value,
+        i.amount_paid,
+        GREATEST(i.value - i.amount_paid, 0) AS balance,
+        i.due_date,
+        i.status,
+        (i.due_date < CURRENT_DATE) AS is_overdue,
+        c.id AS customer_id,
+        c.name AS customer_name,
+        r.status AS rental_status,
+        r.start_date,
+        r.end_date_scheduled
+      FROM installments i
+      JOIN rentals r ON r.id = i.rental_id
+      JOIN customers c ON c.id = r.customer_id
+      WHERE r.store_id = ${storeId}
+        AND r.status <> 'cancelled'
+        AND i.status IN ('pending', 'partially_paid', 'overdue')
+      ORDER BY (i.due_date < CURRENT_DATE) DESC, i.due_date ASC
+      LIMIT 20
+    `,
   ]);
 
-  const summary = summaryResult[0][0] || {};
+  const summary = summaryRows[0] || {};
 
   return {
     overdue_total: toNumber(summary.overdue_total),
     overdue_count: toNumber(summary.overdue_count),
     pending_total: toNumber(summary.pending_total),
     pending_count: toNumber(summary.pending_count),
-    items: itemResult[0].map((row) => ({
+    items: itemRows.map((row) => ({
       ...row,
       value: toNumber(row.value),
       amount_paid: toNumber(row.amount_paid),
@@ -1017,67 +986,64 @@ const getLocalReceivables = async (storeId) => {
 
 const getLocalTransfers = async (storeId, period) => {
   const periodFilter = buildPeriodFilter('t.requested_at', period);
-  const [transferResult, completedResult] = await Promise.all([
-    db.query(
-      `SELECT
-         t.id,
-         t.product_id,
-         t.status,
-         t.requested_at,
-         t.from_store_id,
-         t.to_store_id,
-         p.name AS product_name,
-         p.code AS product_code,
-         sf.name AS from_store_name,
-         st.name AS to_store_name,
-         u.name AS requested_by_name,
-         CASE WHEN t.to_store_id = ? THEN 'incoming' ELSE 'outgoing' END AS direction
-       FROM product_transfers t
-       JOIN products p ON p.id = t.product_id
-       JOIN stores sf ON sf.id = t.from_store_id
-       JOIN stores st ON st.id = t.to_store_id
-       LEFT JOIN users u ON u.id = t.requested_by
-       WHERE t.status = 'active'
-         AND (t.to_store_id = ? OR t.from_store_id = ?)
-       ORDER BY t.requested_at DESC`,
-      [storeId, storeId, storeId],
-    ),
-    db.query(
-      `SELECT COUNT(*) AS total
-       FROM product_transfers t
-       WHERE t.status = 'completed'
-         AND (t.from_store_id = ? OR t.to_store_id = ?)
-         ${periodFilter}`,
-      [storeId, storeId],
-    ),
+  const [transferRows, completedRows] = await Promise.all([
+    prisma.$queryRaw`
+      SELECT
+        t.id,
+        t.product_id,
+        t.status,
+        t.requested_at,
+        t.from_store_id,
+        t.to_store_id,
+        p.name AS product_name,
+        p.code AS product_code,
+        sf.name AS from_store_name,
+        st.name AS to_store_name,
+        u.name AS requested_by_name,
+        CASE WHEN t.to_store_id = ${storeId} THEN 'incoming' ELSE 'outgoing' END AS direction
+      FROM product_transfers t
+      JOIN products p ON p.id = t.product_id
+      JOIN stores sf ON sf.id = t.from_store_id
+      JOIN stores st ON st.id = t.to_store_id
+      LEFT JOIN users u ON u.id = t.requested_by
+      WHERE t.status = 'active'
+        AND (t.to_store_id = ${storeId} OR t.from_store_id = ${storeId})
+      ORDER BY t.requested_at DESC
+    `,
+    prisma.$queryRaw`
+      SELECT COUNT(*) AS total
+      FROM product_transfers t
+      WHERE t.status = 'completed'
+        AND (t.from_store_id = ${storeId} OR t.to_store_id = ${storeId})
+        ${periodFilter}
+    `,
   ]);
 
-  const incoming = transferResult[0].filter((row) => row.direction === 'incoming');
-  const outgoing = transferResult[0].filter((row) => row.direction === 'outgoing');
+  const incoming = transferRows.filter((row) => row.direction === 'incoming');
+  const outgoing = transferRows.filter((row) => row.direction === 'outgoing');
 
   return {
     in_transit_incoming: incoming.length,
     in_transit_outgoing: outgoing.length,
-    completed_in_period: toNumber(completedResult[0][0]?.total),
+    completed_in_period: toNumber(completedRows[0]?.total),
     incoming,
     outgoing,
   };
 };
 
 const getMaintenanceProducts = async (storeId) => {
-  const [rows] = await db.query(
-    `SELECT
-       p.id,
-       p.code,
-       p.name,
-       p.status,
-       p.updated_at
-     FROM products p
-     WHERE p.store_id = ?
-       AND p.status IN ('laundry', 'maintenance')
-     ORDER BY p.updated_at ASC`,
-    [storeId],
-  );
+  const rows = await prisma.$queryRaw`
+    SELECT
+      p.id,
+      p.code,
+      p.name,
+      p.status,
+      p.updated_at
+    FROM products p
+    WHERE p.store_id = ${storeId}
+      AND p.status IN ('laundry', 'maintenance')
+    ORDER BY p.updated_at ASC
+  `;
 
   const laundry = rows.filter((row) => row.status === 'laundry').length;
   const maintenance = rows.filter((row) => row.status === 'maintenance').length;
@@ -1091,32 +1057,31 @@ const getMaintenanceProducts = async (storeId) => {
 };
 
 const getStore = async (storeId) => {
-  const [rows] = await db.query(
-    `SELECT
-       s.id,
-       s.name,
-       s.cnpj,
-       s.is_active,
-       s.created_at,
-       (
-         SELECT a.city
-         FROM addresses a
-         WHERE a.store_id = s.id
-         ORDER BY a.is_default DESC, a.created_at ASC
-         LIMIT 1
-       ) AS city,
-       (
-         SELECT a.state
-         FROM addresses a
-         WHERE a.store_id = s.id
-         ORDER BY a.is_default DESC, a.created_at ASC
-         LIMIT 1
-       ) AS state
-     FROM stores s
-     WHERE s.id = ?
-     LIMIT 1`,
-    [storeId],
-  );
+  const rows = await prisma.$queryRaw`
+    SELECT
+      s.id,
+      s.name,
+      s.cnpj,
+      s.is_active,
+      s.created_at,
+      (
+        SELECT a.city
+        FROM addresses a
+        WHERE a.store_id = s.id
+        ORDER BY a.is_default DESC, a.created_at ASC
+        LIMIT 1
+      ) AS city,
+      (
+        SELECT a.state
+        FROM addresses a
+        WHERE a.store_id = s.id
+        ORDER BY a.is_default DESC, a.created_at ASC
+        LIMIT 1
+      ) AS state
+    FROM stores s
+    WHERE s.id = ${storeId}
+    LIMIT 1
+  `;
 
   if (!rows[0]) return null;
 

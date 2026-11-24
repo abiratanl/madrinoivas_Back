@@ -5,7 +5,7 @@ const path = require('path');
 const PDFDocument = require('pdfkit');
 const { PDFDocument: PdfLibDocument } = require('pdf-lib');
 const { v4: uuidv4 } = require('uuid');
-const db = require('../config/database');
+const prisma = require('../config/prisma');
 const RentalModel = require('../models/RentalModel');
 const CustomerModel = require('../models/CustomerModel');
 const StoreModel = require('../models/StoreModel');
@@ -28,7 +28,7 @@ const SIGNATURE_IMAGE_WIDTH = 120;
 const CONTRACTS_R2_FOLDER = 'contracts';
 const DEFAULT_CONTRACT_PREFIX = 'MADRI';
 const CONTRACT_NUMBER_MAX_ATTEMPTS = 3;
-const TRANSIENT_DB_ERRORS = new Set(['ER_DUP_ENTRY', 'ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT']);
+const TRANSIENT_DB_ERRORS = new Set(['P2002', 'P2034']);
 
 const sha256 = (buffer) => crypto.createHash('sha256').update(buffer).digest('hex');
 
@@ -686,72 +686,66 @@ exports.generateContractDraft = async (rentalId, userId) => {
 
   let lastError;
   for (let attempt = 1; attempt <= CONTRACT_NUMBER_MAX_ATTEMPTS; attempt += 1) {
-    const connection = await db.getConnection();
     try {
-      await connection.beginTransaction();
+      // The transaction covers the PDF render + R2 upload, so the default
+      // interactive transaction timeout (5s) is raised to 30s.
+      return await prisma.$transaction(
+        async (tx) => {
+          const contractNumber = await ContractModel.generateContractNumber({
+            prefix,
+            year: contractYear,
+            connection: tx,
+          });
+          const draftContract = { ...baseContract, contract_number: contractNumber };
 
-      const contractNumber = await ContractModel.generateContractNumber({
-        prefix,
-        year: contractYear,
-        connection,
-      });
-      const draftContract = { ...baseContract, contract_number: contractNumber };
+          // Insert the row before uploading so a concurrent duplicate number fails
+          // here (unique index), never after an orphan PDF has been sent to R2.
+          await ContractModel.create(
+            {
+              id: contractId,
+              rentalId,
+              customerId: rental.customer_id,
+              contractNumber,
+              lesseeSignature: null,
+              issuedAt,
+              createdBy: userId,
+              status: 'draft',
+              documentHash: '0'.repeat(64),
+            },
+            tx,
+          );
 
-      // Insert the row before uploading so a concurrent duplicate number fails
-      // here (unique index), never after an orphan PDF has been sent to R2.
-      await ContractModel.create(
-        {
-          id: contractId,
-          rentalId,
-          customerId: rental.customer_id,
-          contractNumber,
-          lesseeSignature: null,
-          issuedAt,
-          createdBy: userId,
-          status: 'draft',
-          documentHash: '0'.repeat(64),
+          const draftBuffer = await renderContractPdfBuffer(draftContract, data);
+          const documentHash = sha256(draftBuffer);
+          const draftPdfPath = await uploadBuffer(
+            draftBuffer,
+            buildContractPdfKey(rentalId, contractId, 'draft.pdf'),
+            'application/pdf',
+          );
+
+          const contract = await ContractModel.updateDraft(
+            contractId,
+            { documentHash, draftPdfPath, status: 'pending_signature' },
+            tx,
+          );
+
+          return {
+            contract: contract || (await ContractModel.findById(contractId)),
+            contractNumber,
+            documentHash,
+            draftPdfPath,
+            draftPdfUrl: getPublicUrl(draftPdfPath),
+          };
         },
-        connection,
+        { maxWait: 10000, timeout: 30000 },
       );
-
-      const draftBuffer = await renderContractPdfBuffer(draftContract, data);
-      const documentHash = sha256(draftBuffer);
-      const draftPdfPath = await uploadBuffer(
-        draftBuffer,
-        buildContractPdfKey(rentalId, contractId, 'draft.pdf'),
-        'application/pdf',
-      );
-
-      const contract = await ContractModel.updateDraft(
-        contractId,
-        { documentHash, draftPdfPath, status: 'pending_signature' },
-        connection,
-      );
-
-      await connection.commit();
-
-      return {
-        contract: contract || (await ContractModel.findById(contractId)),
-        contractNumber,
-        documentHash,
-        draftPdfPath,
-        draftPdfUrl: getPublicUrl(draftPdfPath),
-      };
     } catch (error) {
-      try {
-        await connection.rollback();
-      } catch (rollbackError) {
-        console.error('Error rolling back contract transaction:', rollbackError.message);
-      }
-
       lastError = error;
       if (TRANSIENT_DB_ERRORS.has(error.code) && attempt < CONTRACT_NUMBER_MAX_ATTEMPTS) {
         await sleep(25 * attempt);
         continue;
       }
       throw error;
-    } finally {
-      connection.release();
     }
   }
 

@@ -1,69 +1,68 @@
-const db = require('../config/database');
-const { v4: uuidv4 } = require('uuid');
+const prisma = require('../config/prisma');
 
 class CollectionModel {
   static async findAll(filters = {}) {
-    let query = `
-      SELECT c.*, COUNT(p.id) as products_count
-      FROM collections c
-      LEFT JOIN products p ON p.collection_id = c.id AND p.status = 'available'
-      WHERE 1=1
-    `;
-
-    const values = [];
-
-    if (filters.store_id) {
-      query += ` AND c.store_id = ?`;
-      values.push(filters.store_id);
-    }
-
-    if (filters.is_active !== undefined) {
-      query += ` AND c.is_active = ?`;
-      values.push(filters.is_active ? 1 : 0);
-    }
-
-    if (filters.slug) {
-      query += ` AND c.slug = ?`;
-      values.push(filters.slug);
-    }
-
     const now = new Date();
-    query += ` AND (c.start_at IS NULL OR c.start_at <= ?) AND (c.end_at IS NULL OR c.end_at >= ?)`;
-    values.push(now, now);
 
-    query += ` GROUP BY c.id ORDER BY c.position ASC, c.created_at DESC`;
+    const where = {
+      AND: [
+        { OR: [{ start_at: null }, { start_at: { lte: now } }] },
+        { OR: [{ end_at: null }, { end_at: { gte: now } }] },
+      ],
+    };
 
-    const [rows] = await db.execute(query, values);
-    return rows;
+    if (filters.store_id) where.store_id = filters.store_id;
+    if (filters.is_active !== undefined) where.is_active = Boolean(filters.is_active);
+    if (filters.slug) where.slug = filters.slug;
+
+    const rows = await prisma.collection.findMany({
+      where,
+      include: {
+        _count: { select: { products: { where: { status: 'available' } } } },
+      },
+      orderBy: [{ position: 'asc' }, { created_at: 'desc' }],
+    });
+
+    return rows.map(({ _count, ...row }) => ({
+      ...row,
+      products_count: _count.products,
+    }));
   }
 
   static async findById(id) {
-    const sql = `
-      SELECT c.*, s.name as store_name
-      FROM collections c
-      JOIN stores s ON c.store_id = s.id
-      WHERE c.id = ?
-    `;
-    const [rows] = await db.query(sql, [id]);
-    return rows[0];
+    const row = await prisma.collection.findUnique({
+      where: { id },
+      include: { store: { select: { name: true } } },
+    });
+    if (!row) return null;
+
+    const { store, ...collection } = row;
+    return { ...collection, store_name: store.name };
   }
 
   static async findBySlug(slug, storeId) {
-    const sql = `
-      SELECT c.*, COUNT(p.id) as products_count
-      FROM collections c
-      LEFT JOIN products p ON p.collection_id = c.id AND p.status = 'available'
-      WHERE c.slug = ? AND c.store_id = ?
-        AND (c.start_at IS NULL OR c.start_at <= NOW())
-        AND (c.end_at IS NULL OR c.end_at >= NOW())
-      GROUP BY c.id
-    `;
-    const [rows] = await db.query(sql, [slug, storeId]);
-    return rows[0];
+    const now = new Date();
+
+    const row = await prisma.collection.findFirst({
+      where: {
+        slug,
+        store_id: storeId,
+        AND: [
+          { OR: [{ start_at: null }, { start_at: { lte: now } }] },
+          { OR: [{ end_at: null }, { end_at: { gte: now } }] },
+        ],
+      },
+      include: {
+        _count: { select: { products: { where: { status: 'available' } } } },
+      },
+    });
+    if (!row) return null;
+
+    const { _count, ...collection } = row;
+    return { ...collection, products_count: _count.products };
   }
 
   static async create(data) {
-    const id = uuidv4();
     const {
       store_id,
       name,
@@ -76,32 +75,25 @@ class CollectionModel {
       end_at,
     } = data;
 
-    const sql = `
-      INSERT INTO collections (
-        id, store_id, name, slug, description, cover_image_url,
-        position, is_active, start_at, end_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `;
+    const created = await prisma.collection.create({
+      data: {
+        store_id,
+        name,
+        slug,
+        description: description || null,
+        cover_image_url: cover_image_url || null,
+        position: position || 0,
+        is_active: is_active !== undefined ? Boolean(is_active) : true,
+        start_at: start_at || null,
+        end_at: end_at || null,
+      },
+    });
 
-    await db.query(sql, [
-      id,
-      store_id,
-      name,
-      slug,
-      description || null,
-      cover_image_url || null,
-      position || 0,
-      is_active !== undefined ? (is_active ? 1 : 0) : 1,
-      start_at || null,
-      end_at || null,
-    ]);
-
-    return id;
+    return created.id;
   }
 
   static async update(id, data) {
-    const fields = [];
-    const values = [];
+    const fields = {};
 
     const allowedFields = [
       'name',
@@ -116,37 +108,30 @@ class CollectionModel {
 
     for (const field of allowedFields) {
       if (data[field] !== undefined) {
-        fields.push(`${field} = ?`);
-        values.push(data[field]);
+        fields[field] = field === 'is_active' ? Boolean(data[field]) : data[field];
       }
     }
 
-    if (fields.length === 0) return false;
+    if (Object.keys(fields).length === 0) return false;
 
-    values.push(id);
-    const sql = `UPDATE collections SET ${fields.join(', ')} WHERE id = ?`;
-
-    const [result] = await db.query(sql, values);
-    return result.affectedRows > 0;
+    const result = await prisma.collection.updateMany({ where: { id }, data: fields });
+    return result.count > 0;
   }
 
   static async delete(id) {
-    const sql = 'DELETE FROM collections WHERE id = ?';
-    const [result] = await db.query(sql, [id]);
-    return result.affectedRows > 0;
+    const result = await prisma.collection.deleteMany({ where: { id } });
+    return result.count > 0;
   }
 
   static async slugExists(slug, storeId, excludeId = null) {
-    let sql = `SELECT id FROM collections WHERE slug = ? AND store_id = ?`;
-    const values = [slug, storeId];
-
-    if (excludeId) {
-      sql += ` AND id != ?`;
-      values.push(excludeId);
-    }
-
-    const [rows] = await db.query(sql, values);
-    return rows.length > 0;
+    const count = await prisma.collection.count({
+      where: {
+        slug,
+        store_id: storeId,
+        ...(excludeId ? { id: { not: excludeId } } : {}),
+      },
+    });
+    return count > 0;
   }
 }
 

@@ -1,51 +1,52 @@
-const db = require('../config/database');
-const { v4: uuidv4 } = require('uuid');
+const prisma = require('../config/prisma');
 
 class BannerModel {
   static async findAll(filters = {}) {
-    let query = `
-      SELECT b.*, c.name as collection_name, c.slug as collection_slug
-      FROM banners b
-      LEFT JOIN collections c ON b.collection_id = c.id
-      WHERE 1=1
-    `;
-
-    const values = [];
-
-    if (filters.store_id) {
-      query += ` AND b.store_id = ?`;
-      values.push(filters.store_id);
-    }
-
-    if (filters.is_active !== undefined) {
-      query += ` AND b.is_active = ?`;
-      values.push(filters.is_active ? 1 : 0);
-    }
-
     const now = new Date();
-    query += ` AND (b.start_at IS NULL OR b.start_at <= ?) AND (b.end_at IS NULL OR b.end_at >= ?)`;
-    values.push(now, now);
 
-    query += ` ORDER BY b.position ASC, b.created_at DESC`;
+    const where = {
+      AND: [
+        { OR: [{ start_at: null }, { start_at: { lte: now } }] },
+        { OR: [{ end_at: null }, { end_at: { gte: now } }] },
+      ],
+    };
 
-    const [rows] = await db.execute(query, values);
-    return rows;
+    if (filters.store_id) where.store_id = filters.store_id;
+    if (filters.is_active !== undefined) where.is_active = Boolean(filters.is_active);
+
+    const rows = await prisma.banner.findMany({
+      where,
+      include: { collection: { select: { name: true, slug: true } } },
+      orderBy: [{ position: 'asc' }, { created_at: 'desc' }],
+    });
+
+    return rows.map(({ collection, ...row }) => ({
+      ...row,
+      collection_name: collection ? collection.name : null,
+      collection_slug: collection ? collection.slug : null,
+    }));
   }
 
   static async findById(id) {
-    const sql = `
-      SELECT b.*, c.name as collection_name, c.slug as collection_slug, s.name as store_name
-      FROM banners b
-      LEFT JOIN collections c ON b.collection_id = c.id
-      JOIN stores s ON b.store_id = s.id
-      WHERE b.id = ?
-    `;
-    const [rows] = await db.query(sql, [id]);
-    return rows[0];
+    const row = await prisma.banner.findUnique({
+      where: { id },
+      include: {
+        collection: { select: { name: true, slug: true } },
+        store: { select: { name: true } },
+      },
+    });
+    if (!row) return null;
+
+    const { collection, store, ...banner } = row;
+    return {
+      ...banner,
+      collection_name: collection ? collection.name : null,
+      collection_slug: collection ? collection.slug : null,
+      store_name: store.name,
+    };
   }
 
   static async create(data) {
-    const id = uuidv4();
     const {
       store_id,
       title,
@@ -66,42 +67,33 @@ class BannerModel {
       target_blank,
     } = data;
 
-    const sql = `
-      INSERT INTO banners (
-        id, store_id, title, subtitle, image_url, mobile_image_url,
-        link_url, collection_id, button_text, button_variant,
-        overlay_position, overlay_bg_color, text_color,
-        position, is_active, start_at, end_at, target_blank
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `;
+    const created = await prisma.banner.create({
+      data: {
+        store_id,
+        title: title || null,
+        subtitle: subtitle || null,
+        image_url,
+        mobile_image_url: mobile_image_url || null,
+        link_url: link_url || null,
+        collection_id: collection_id || null,
+        button_text: button_text || null,
+        button_variant: button_variant || 'primary',
+        overlay_position: overlay_position || 'center',
+        overlay_bg_color: overlay_bg_color || null,
+        text_color: text_color || '#FFFFFF',
+        position: position || 0,
+        is_active: is_active !== undefined ? Boolean(is_active) : true,
+        start_at: start_at || null,
+        end_at: end_at || null,
+        target_blank: Boolean(target_blank),
+      },
+    });
 
-    await db.query(sql, [
-      id,
-      store_id,
-      title || null,
-      subtitle || null,
-      image_url,
-      mobile_image_url || null,
-      link_url || null,
-      collection_id || null,
-      button_text || null,
-      button_variant || 'primary',
-      overlay_position || 'center',
-      overlay_bg_color || null,
-      text_color || '#FFFFFF',
-      position || 0,
-      is_active !== undefined ? (is_active ? 1 : 0) : 1,
-      start_at || null,
-      end_at || null,
-      target_blank ? 1 : 0,
-    ]);
-
-    return id;
+    return created.id;
   }
 
   static async update(id, data) {
-    const fields = [];
-    const values = [];
+    const fields = {};
 
     const allowedFields = [
       'title',
@@ -124,24 +116,23 @@ class BannerModel {
 
     for (const field of allowedFields) {
       if (data[field] !== undefined) {
-        fields.push(`${field} = ?`);
-        values.push(data[field]);
+        if (field === 'is_active' || field === 'target_blank') {
+          fields[field] = Boolean(data[field]);
+        } else {
+          fields[field] = data[field];
+        }
       }
     }
 
-    if (fields.length === 0) return false;
+    if (Object.keys(fields).length === 0) return false;
 
-    values.push(id);
-    const sql = `UPDATE banners SET ${fields.join(', ')} WHERE id = ?`;
-
-    const [result] = await db.query(sql, values);
-    return result.affectedRows > 0;
+    const result = await prisma.banner.updateMany({ where: { id }, data: fields });
+    return result.count > 0;
   }
 
   static async delete(id) {
-    const sql = 'DELETE FROM banners WHERE id = ?';
-    const [result] = await db.query(sql, [id]);
-    return result.affectedRows > 0;
+    const result = await prisma.banner.deleteMany({ where: { id } });
+    return result.count > 0;
   }
 }
 

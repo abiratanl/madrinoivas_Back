@@ -31,7 +31,9 @@ exports.createCategory = async (req, res) => {
     const { name, description, parent_id } = req.body;
 
     if (!name) {
-      return res.status(400).json({ status: 'error', message: 'O nome da categoria é obrigatório.' });
+      return res
+        .status(400)
+        .json({ status: 'error', message: 'O nome da categoria é obrigatório.' });
     }
 
     const newCategory = await Category.create({ name, description, parent_id });
@@ -49,7 +51,9 @@ exports.updateCategory = async (req, res) => {
     const updated = await Category.update(id, req.body);
 
     if (!updated) {
-      return res.status(404).json({ status: 'error', message: 'Categoria não encontrada ou nada para atualizar.' });
+      return res
+        .status(404)
+        .json({ status: 'error', message: 'Categoria não encontrada ou nada para atualizar.' });
     }
 
     res.status(200).json({ status: 'success', message: 'Categoria atualizada com sucesso.' });
@@ -71,8 +75,11 @@ exports.deleteCategory = async (req, res) => {
     res.status(200).json({ status: 'success', message: 'Categoria removida com sucesso.' });
   } catch (error) {
     // Foreign key error handling (if there are linked products and no cascade)
-    if (error.code === 'ER_ROW_IS_REFERENCED_2') {
-       return res.status(400).json({ status: 'error', message: 'Não é possível excluir esta categoria pois existem produtos vinculados a ela.' });
+    if (error.code === 'P2003') {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Não é possível excluir esta categoria pois existem produtos vinculados a ela.',
+      });
     }
     console.error('Error deleting category:', error);
     res.status(500).json({ status: 'error', message: 'Erro ao deletar categoria.' });

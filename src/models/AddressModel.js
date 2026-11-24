@@ -1,30 +1,26 @@
-const db = require('../config/database');
-const { v4: uuidv4 } = require('uuid');
+const prisma = require('../config/prisma');
 
 class AddressModel {
   static async findByStoreId(storeId) {
-    const [rows] = await db.query(
-      'SELECT * FROM addresses WHERE store_id = ? ORDER BY is_default DESC',
-      [storeId]
-    );
-    return rows;
+    return prisma.address.findMany({
+      where: { store_id: storeId },
+      orderBy: { is_default: 'desc' },
+    });
   }
 
   static async findByCustomerId(customerId) {
-    const [rows] = await db.query(
-      'SELECT * FROM addresses WHERE customer_id = ? ORDER BY is_default DESC',
-      [customerId]
-    );
-    return rows;
+    return prisma.address.findMany({
+      where: { customer_id: customerId },
+      orderBy: { is_default: 'desc' },
+    });
   }
 
   static async findById(id) {
-    const [rows] = await db.query('SELECT * FROM addresses WHERE id = ?', [id]);
-    return rows[0];
+    return prisma.address.findUnique({ where: { id } });
   }
 
-  static async create(addressData, conn = null) {
-    const id = uuidv4();
+  static async create(addressData, tx = null) {
+    const client = tx || prisma;
     const {
       customer_id = null,
       store_id = null,
@@ -37,77 +33,66 @@ class AddressModel {
       neighborhood = null,
       city,
       state,
-      is_default = 1
+      is_default = true,
     } = addressData;
 
-    const query = `
-      INSERT INTO addresses (id, customer_id, store_id, type, label, zip_code, street, number, complement, neighborhood, city, state, is_default)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `;
-
-    const params = [
-      id, customer_id, store_id, type, label, zip_code, street, number, complement, neighborhood, city, state, is_default ? 1 : 0
-    ];
-
-    if (conn) {
-      await conn.query(query, params);
-    } else {
-      await db.query(query, params);
-    }
-
-    return { id, ...addressData };
+    return client.address.create({
+      data: {
+        customer_id,
+        store_id,
+        type,
+        label,
+        zip_code,
+        street,
+        number,
+        complement,
+        neighborhood,
+        city,
+        state,
+        is_default: Boolean(is_default),
+      },
+    });
   }
 
-  static async update(id, data, conn = null) {
-    const fields = [];
-    const values = [];
+  static async update(id, data, tx = null) {
+    const client = tx || prisma;
+    const fields = {};
 
-    if (data.type !== undefined) { fields.push('type = ?'); values.push(data.type); }
-    if (data.label !== undefined) { fields.push('label = ?'); values.push(data.label); }
-    if (data.zip_code !== undefined) { fields.push('zip_code = ?'); values.push(data.zip_code); }
-    if (data.street !== undefined) { fields.push('street = ?'); values.push(data.street); }
-    if (data.number !== undefined) { fields.push('number = ?'); values.push(data.number); }
-    if (data.complement !== undefined) { fields.push('complement = ?'); values.push(data.complement); }
-    if (data.neighborhood !== undefined) { fields.push('neighborhood = ?'); values.push(data.neighborhood); }
-    if (data.city !== undefined) { fields.push('city = ?'); values.push(data.city); }
-    if (data.state !== undefined) { fields.push('state = ?'); values.push(data.state); }
-    if (data.is_default !== undefined) { fields.push('is_default = ?'); values.push(data.is_default ? 1 : 0); }
+    if (data.type !== undefined) fields.type = data.type;
+    if (data.label !== undefined) fields.label = data.label;
+    if (data.zip_code !== undefined) fields.zip_code = data.zip_code;
+    if (data.street !== undefined) fields.street = data.street;
+    if (data.number !== undefined) fields.number = data.number;
+    if (data.complement !== undefined) fields.complement = data.complement;
+    if (data.neighborhood !== undefined) fields.neighborhood = data.neighborhood;
+    if (data.city !== undefined) fields.city = data.city;
+    if (data.state !== undefined) fields.state = data.state;
+    if (data.is_default !== undefined) fields.is_default = Boolean(data.is_default);
 
-    if (fields.length === 0) return false;
+    if (Object.keys(fields).length === 0) return false;
 
-    values.push(id);
-    const query = `UPDATE addresses SET ${fields.join(', ')} WHERE id = ?`;
-
-    if (conn) {
-      await conn.query(query, values);
-    } else {
-      await db.query(query, values);
-    }
-
+    await client.address.updateMany({ where: { id }, data: fields });
     return true;
   }
 
-  static async deleteByStoreId(storeId, conn = null) {
-    if (conn) {
-      await conn.query('DELETE FROM addresses WHERE store_id = ?', [storeId]);
-    } else {
-      await db.query('DELETE FROM addresses WHERE store_id = ?', [storeId]);
-    }
+  static async deleteByStoreId(storeId, tx = null) {
+    const client = tx || prisma;
+    await client.address.deleteMany({ where: { store_id: storeId } });
     return true;
   }
 
-  static async deleteByCustomerId(customerId, conn = null) {
-    if (conn) {
-      await conn.query('DELETE FROM addresses WHERE customer_id = ?', [customerId]);
-    } else {
-      await db.query('DELETE FROM addresses WHERE customer_id = ?', [customerId]);
-    }
+  static async deleteByCustomerId(customerId, tx = null) {
+    const client = tx || prisma;
+    await client.address.deleteMany({ where: { customer_id: customerId } });
     return true;
   }
 
   static formatAddress(addr) {
     if (!addr) return null;
-    return `${addr.street || ''}, ${addr.number || ''}${addr.complement ? ' ' + addr.complement : ''}${addr.neighborhood ? ' - ' + addr.neighborhood : ''}, ${addr.city || ''} - ${addr.state || ''}${addr.zip_code ? ' ' + addr.zip_code : ''}`.replace(/^, |, $/g, '');
+    return `${addr.street || ''}, ${addr.number || ''}${addr.complement ? ' ' + addr.complement : ''}${addr.neighborhood ? ' - ' + addr.neighborhood : ''}, ${addr.city || ''} - ${addr.state || ''}${addr.zip_code ? ' ' + addr.zip_code : ''}`.replace(
+      /^, |, $/g,
+      '',
+    );
   }
 }
 

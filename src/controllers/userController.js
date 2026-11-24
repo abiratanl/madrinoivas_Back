@@ -1,10 +1,9 @@
 const crypto = require('crypto');
 const UserModel = require('../models/UserModel');
 const bcrypt = require('bcryptjs');
-const db = require('../config/database'); 
+const prisma = require('../config/prisma');
 const { uploadImage } = require('../services/uploadService');
 const emailService = require('../services/emailService');
-
 
 class UserController {
   /**
@@ -105,7 +104,7 @@ class UserController {
    */
   static async createUser(req, res) {
     try {
-      const { name, email, password, role, store_id } = req.body;
+      const { name, email, role, store_id } = req.body;
 
       // 1. Basic Validation
       if (!name || !email) {
@@ -136,7 +135,7 @@ class UserController {
         role,
         is_active: true,
         must_change_password: true,
-        store_id
+        store_id,
       });
       // 5. ENVIO DE EMAIL
       const message = `
@@ -149,17 +148,17 @@ class UserController {
       Por favor, altere sua senha no primeiro acesso.
     `;
 
-    await emailService.sendEmail({
-      to: email,
-      subject: 'Bem-vindo a Madri Noivas! Suas credenciais de acesso.',
-      text: message
-    });
+      await emailService.sendEmail({
+        to: email,
+        subject: 'Bem-vindo a Madri Noivas! Suas credenciais de acesso.',
+        text: message,
+      });
 
-      res.status(201).json({ 
-      status: 'success', 
-      message: 'Usuário criado. Credenciais enviadas por e-mail.',
-      data: { id: newUser.id, name: newUser.name, email: newUser.email }
-    });
+      res.status(201).json({
+        status: 'success',
+        message: 'Usuário criado. Credenciais enviadas por e-mail.',
+        data: { id: newUser.id, name: newUser.name, email: newUser.email },
+      });
     } catch (error) {
       console.error('Error in createUser:', error);
       res.status(500).json({ status: 'error', message: 'Erro interno do servidor.' });
@@ -215,9 +214,9 @@ class UserController {
     try {
       // 1. Verificação do arquivo
       if (!req.file) {
-        return res.status(400).json({ 
-          status: 'fail', 
-          message: 'Por favor, envie uma imagem válida.' 
+        return res.status(400).json({
+          status: 'fail',
+          message: 'Por favor, envie uma imagem válida.',
         });
       }
 
@@ -228,25 +227,24 @@ class UserController {
       // 3. Atualizar no Banco de Dados
       // Nota: Idealmente você moveria essa query para o UserModel, mas aqui funciona perfeitamente
       const userId = req.user.id; // O ID vem do middleware 'protect'
-      await db.execute('UPDATE users SET avatar = ? WHERE id = ?', [avatarUrl, userId]);
+      await prisma.user.updateMany({ where: { id: userId }, data: { avatar: avatarUrl } });
 
       // 4. Resposta de Sucesso
-      res.status(200).json({ 
-        status: 'success', 
+      res.status(200).json({
+        status: 'success',
         message: 'Avatar atualizado com sucesso!',
         data: {
-          avatar: avatarUrl 
-        }
+          avatar: avatarUrl,
+        },
       });
-
     } catch (error) {
       console.error('Error in updateAvatar:', error);
-      res.status(500).json({ 
-        status: 'error', 
-        message: 'Erro interno do servidor ao atualizar avatar.' 
+      res.status(500).json({
+        status: 'error',
+        message: 'Erro interno do servidor ao atualizar avatar.',
       });
     }
   }
-};
+}
 
 module.exports = UserController;

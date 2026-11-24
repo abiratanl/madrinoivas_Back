@@ -1,63 +1,97 @@
-const db = require('../config/database');
-const { v4: uuidv4 } = require('uuid');
+const prisma = require('../config/prisma');
 
-// MySQL DATETIME rejects ISO 8601 strings with milliseconds/Z suffix
-// ('2026-10-24T14:30:00.000Z'). Formatting through a Date in the server's local
-// timezone stores the wall-clock time the attendant picked, regardless of
-// whether the client sends a naive 'YYYY-MM-DDTHH:mm' or a full ISO string.
-const toMySqlDateTime = (value) => {
+// The old MySQL DATETIME columns stored the local wall-clock time the attendant
+// picked (a naive 'YYYY-MM-DD HH:mm:ss'). PostgreSQL `timestamp` columns fed by
+// Prisma receive UTC instants, so we rebuild the picked wall-clock as a UTC date
+// to store the exact same value and avoid timezone shifts.
+const toStoredDateTime = (value) => {
+  const d = new Date(value);
+  return new Date(
+    Date.UTC(
+      d.getFullYear(),
+      d.getMonth(),
+      d.getDate(),
+      d.getHours(),
+      d.getMinutes(),
+      d.getSeconds(),
+    ),
+  );
+};
+
+// Reproduces DATE_FORMAT(fitting_date, '%Y-%m-%dT%H:%i') from the MySQL queries
+const formatFittingDate = (value) => {
+  if (!value) return null;
   const d = new Date(value);
   const pad = (n) => String(n).padStart(2, '0');
-  return (
-    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
-    `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-  );
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 };
 
 class RentalModel {
   /**
-   * Busca aluguel com todos os detalhes (Itens, Cliente, Parcelas e Pagamentos)
+   * Find a rental with all details (items, customer, installments and payments)
    */
   static async findById(id) {
-    // 1. Dados do Aluguel + Cliente + Loja
-    const sqlRental = `
-      SELECT r.*, c.name as customer_name, c.cpf as customer_cpf, s.name as store_name,
-             DATE_FORMAT(r.fitting_date, '%Y-%m-%dT%H:%i') AS fitting_date
-      FROM rentals r
-      JOIN customers c ON r.customer_id = c.id
-      JOIN stores s ON r.store_id = s.id
-      WHERE r.id = ?
-    `;
-    const [rentalRows] = await db.query(sqlRental, [id]);
-    if (rentalRows.length === 0) return null;
-    const rental = rentalRows[0];
+    // 1. Rental + Customer + Store
+    const rental = await prisma.rental.findUnique({
+      where: { id },
+      include: {
+        customer: { select: { name: true, cpf: true } },
+        store: { select: { name: true } },
+      },
+    });
+    if (!rental) return null;
 
-    // 2. Itens do Aluguel
-    const sqlItems = `
-      SELECT ri.*, p.name as product_name, p.code as product_code, p.color, p.size, p.brand, pi.url_thumb as image_url
-      FROM rental_items ri
-      JOIN products p ON ri.product_id = p.id
-      LEFT JOIN product_images pi ON p.id = pi.product_id AND pi.is_main = 1
-      WHERE ri.rental_id = ?
-    `;
-    const [items] = await db.query(sqlItems, [id]);
+    // 2. Rental items
+    const itemRows = await prisma.rentalItem.findMany({
+      where: { rental_id: id },
+      include: {
+        product: {
+          select: {
+            name: true,
+            code: true,
+            color: true,
+            size: true,
+            brand: true,
+            images: { where: { is_main: true }, take: 1 },
+          },
+        },
+      },
+    });
 
-    // 3. Parcelas (Financeiro)
-    const sqlInstallments = `SELECT * FROM installments WHERE rental_id = ? ORDER BY number ASC`;
-    const [installments] = await db.query(sqlInstallments, [id]);
+    const items = itemRows.map(({ product, ...item }) => ({
+      ...item,
+      product_name: product.name,
+      product_code: product.code,
+      color: product.color,
+      size: product.size,
+      brand: product.brand,
+      image_url: product.images[0] ? product.images[0].url_thumb : null,
+    }));
 
-    return { ...rental, items, installments };
+    // 3. Installments (financial)
+    const installments = await prisma.installment.findMany({
+      where: { rental_id: id },
+      orderBy: { number: 'asc' },
+    });
+
+    const { customer, store, ...rentalFields } = rental;
+
+    return {
+      ...rentalFields,
+      fitting_date: formatFittingDate(rental.fitting_date),
+      customer_name: customer.name,
+      customer_cpf: customer.cpf,
+      store_name: store.name,
+      items,
+      installments,
+    };
   }
 
   /**
-   * CRIAÇÃO DE ALUGUEL COM TRANSAÇÃO (All or Nothing)
+   * RENTAL CREATION WITH TRANSACTION (All or Nothing)
    */
   static async createTransaction(data) {
-    const conn = await db.getConnection();
-    try {
-      await conn.beginTransaction();
-
-      const rentalId = uuidv4();
+    return prisma.$transaction(async (tx) => {
       const {
         store_id,
         customer_id,
@@ -68,98 +102,100 @@ class RentalModel {
         delivery_address_id,
         delivery_type,
         laundry_days_needed,
-        items, // Array de { product_id, price }
+        items, // Array of { product_id, price }
         installments_config, // { count: 3, first_due_date: '...' }
         notes,
         discount,
         status,
-        penalty_fee, // 'budget' ou 'reserved'
+        penalty_fee,
       } = data;
 
-      // 1. Calcular Totais
+      // 1. Calculate totals
       let totalAmount = 0;
       items.forEach((item) => (totalAmount += parseFloat(item.unit_price) * (item.quantity || 1)));
 
       const finalAmount = totalAmount - (discount || 0) + (penalty_fee || 0);
 
-      // 2. Inserir Contrato (Rental)
-      const sqlRental = `
-        INSERT INTO rentals (
-          id, store_id, customer_id, user_id, delivery_address_id, delivery_type,
-          laundry_days_needed, start_date, fitting_date, end_date_scheduled, status, total_amount, discount, notes, penalty_fee
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `;
+      // 2. Insert rental
+      const rental = await tx.rental.create({
+        data: {
+          store_id,
+          customer_id,
+          user_id,
+          delivery_address_id: delivery_address_id || null,
+          delivery_type: delivery_type || 'pickup_store',
+          laundry_days_needed: laundry_days_needed || 2,
+          start_date: toStoredDateTime(start_date),
+          fitting_date: fitting_date ? toStoredDateTime(fitting_date) : null,
+          end_date_scheduled: toStoredDateTime(end_date_scheduled),
+          status: status || 'reserved',
+          total_amount: finalAmount,
+          discount: discount || 0,
+          notes,
+          penalty_fee: penalty_fee || 0,
+        },
+      });
 
-      await conn.query(sqlRental, [
-        rentalId,
-        store_id,
-        customer_id,
-        user_id,
-        delivery_address_id || null,
-        delivery_type || 'pickup_store',
-        laundry_days_needed || 2,
-        start_date,
-        fitting_date ? toMySqlDateTime(fitting_date) : null,
-        end_date_scheduled,
-        status || 'reserved',
-        finalAmount,
-        discount || 0,
-        notes,
-        penalty_fee || 0,
-      ]);
-
-      // 3. Inserir Itens e Atualizar Estoque
+      // 3. Insert items and update stock
       for (const item of items) {
-        const itemId = uuidv4();
-
-        // Validar sobreposição de datas para produtos não-budget
+        // Validate date overlap for non-budget rentals
         if (status !== 'budget') {
-          const [overlap] = await conn.query(
-            `SELECT r.id, r.status, r.start_date, r.end_date_scheduled 
-             FROM rental_items ri
-             JOIN rentals r ON ri.rental_id = r.id
-             WHERE ri.product_id = ?
-               AND r.status IN ('reserved', 'picked_up', 'late')
-               AND (
-                 r.status = 'late'
-                 OR (r.start_date < ? AND r.end_date_scheduled > ?)
-               )
-             LIMIT 1`,
-            [item.product_id, end_date_scheduled, start_date],
-          );
+          const overlap = await tx.rentalItem.findFirst({
+            where: {
+              product_id: item.product_id,
+              rental: {
+                status: { in: ['reserved', 'picked_up', 'late'] },
+                OR: [
+                  { status: 'late' },
+                  {
+                    start_date: { lt: toStoredDateTime(end_date_scheduled) },
+                    end_date_scheduled: { gt: toStoredDateTime(start_date) },
+                  },
+                ],
+              },
+            },
+            select: {
+              rental: { select: { status: true, start_date: true, end_date_scheduled: true } },
+            },
+          });
 
-          if (overlap.length > 0) {
-            const [productInfo] = await conn.query('SELECT name, code FROM products WHERE id = ?', [
-              item.product_id,
-            ]);
-            const existing = overlap[0];
+          if (overlap) {
+            const productInfo = await tx.product.findUnique({
+              where: { id: item.product_id },
+              select: { name: true, code: true },
+            });
+            const existing = overlap.rental;
             const conflictType =
               existing.status === 'late'
                 ? 'atrasado (devolução pendente)'
                 : `reservado/retirado (${existing.start_date} a ${existing.end_date_scheduled})`;
             throw new Error(
-              `Produto "${productInfo[0]?.name || item.product_id}" já está ${conflictType}.`,
+              `Produto "${productInfo?.name || item.product_id}" já está ${conflictType}.`,
             );
           }
         }
 
-        // A. Insere na tabela de ligação
-        await conn.query(
-          `INSERT INTO rental_items (id, rental_id, product_id, unit_price, quantity) VALUES (?, ?, ?, ?, ?)`,
-          [itemId, rentalId, item.product_id, item.unit_price, item.quantity || 1],
-        );
+        // A. Insert into the join table
+        await tx.rentalItem.create({
+          data: {
+            rental_id: rental.id,
+            product_id: item.product_id,
+            unit_price: item.unit_price,
+            quantity: item.quantity || 1,
+          },
+        });
 
-        // B. Atualiza status do produto (Se não for apenas um orçamento)
+        // B. Update product status (unless it is just a budget)
         if (status !== 'budget') {
           const newProductStatus = status === 'picked_up' ? 'rented' : 'reserved';
-          await conn.query(`UPDATE products SET status = ? WHERE id = ?`, [
-            newProductStatus,
-            item.product_id,
-          ]);
+          await tx.product.updateMany({
+            where: { id: item.product_id },
+            data: { status: newProductStatus },
+          });
         }
       }
 
-      // 4. Gerar Parcelas (Contas a Receber)
+      // 4. Generate installments (receivables)
       if (installments_config && status !== 'budget') {
         const count = installments_config.count || 1;
         if (count <= 0) throw new Error('Número de parcelas deve ser maior que zero');
@@ -167,108 +203,104 @@ class RentalModel {
         const firstDate = new Date(installments_config.first_due_date || new Date());
 
         for (let i = 1; i <= count; i++) {
-          const instId = uuidv4();
-          // Lógica simples de data: soma 30 dias a cada parcela (pode melhorar com moment/date-fns)
+          // Simple date logic: add one month per installment
           const dueDate = new Date(firstDate);
           dueDate.setMonth(dueDate.getMonth() + (i - 1));
 
-          await conn.query(
-            `INSERT INTO installments (id, rental_id, number, total_installments, value, due_date, status)
-             VALUES (?, ?, ?, ?, ?, ?, 'pending')`,
-            [instId, rentalId, i, count, installmentValue, dueDate],
-          );
+          await tx.installment.create({
+            data: {
+              rental_id: rental.id,
+              number: i,
+              total_installments: count,
+              value: installmentValue,
+              due_date: new Date(
+                Date.UTC(dueDate.getFullYear(), dueDate.getMonth(), dueDate.getDate()),
+              ),
+              status: 'pending',
+            },
+          });
         }
       }
 
-      await conn.commit();
-      conn.release();
-      return { id: rentalId, total_amount: finalAmount, status: status || 'reserved' };
-    } catch (error) {
-      await conn.rollback();
-      conn.release();
-      throw error;
-    }
+      return { id: rental.id, total_amount: finalAmount, status: status || 'reserved' };
+    });
   }
 
-  // Listagem simples
+  // Simple listing
   static async findAll(filters = {}) {
-    let sql = `
-      SELECT r.id, r.status, r.start_date, r.end_date_scheduled, r.total_amount, r.penalty_fee,
-             DATE_FORMAT(r.fitting_date, '%Y-%m-%dT%H:%i') AS fitting_date,
-             c.name as customer_name, s.name as store_name
-      FROM rentals r
-      JOIN customers c ON r.customer_id = c.id
-      JOIN stores s ON r.store_id = s.id
-      WHERE 1=1
-    `;
-    const params = [];
+    const where = {};
+    if (filters.store_id) where.store_id = filters.store_id;
+    if (filters.status) where.status = filters.status;
 
-    if (filters.store_id) {
-      sql += ' AND r.store_id = ?';
-      params.push(filters.store_id);
-    }
-    if (filters.status) {
-      sql += ' AND r.status = ?';
-      params.push(filters.status);
-    }
+    const rows = await prisma.rental.findMany({
+      select: {
+        id: true,
+        status: true,
+        start_date: true,
+        end_date_scheduled: true,
+        total_amount: true,
+        penalty_fee: true,
+        fitting_date: true,
+        created_at: true,
+        customer: { select: { name: true } },
+        store: { select: { name: true } },
+      },
+      where,
+      orderBy: { created_at: 'desc' },
+    });
 
-    sql += ' ORDER BY r.created_at DESC';
-    const [rows] = await db.query(sql, params);
-    return rows;
+    return rows.map(({ customer, store, ...row }) => ({
+      ...row,
+      fitting_date: formatFittingDate(row.fitting_date),
+      customer_name: customer.name,
+      store_name: store.name,
+    }));
   }
 
   /**
-   * CONFIRMA RETIRADA (O cliente levou o traje)
+   * CONFIRM PICKUP (the customer took the outfit)
    */
   static async pickUp(id) {
-    const conn = await db.getConnection();
-    try {
-      await conn.beginTransaction();
-      // 1. Atualiza status do aluguel
-      const [result] = await conn.query(
-        "UPDATE rentals SET status = 'picked_up' WHERE id = ? AND status IN ('reserved', 'budget')",
-        [id],
-      );
-      if (result.affectedRows === 0) {
+    return prisma.$transaction(async (tx) => {
+      // 1. Update rental status
+      const result = await tx.rental.updateMany({
+        where: { id, status: { in: ['reserved', 'budget'] } },
+        data: { status: 'picked_up' },
+      });
+      if (result.count === 0) {
         throw new Error('Aluguel não encontrado ou status não permite retirada');
       }
 
-      // 2. Atualiza produtos: define como 'rented' (em uso pelo cliente)
-      // Remove a restrição de status anterior para garantir que todos os itens do aluguel sejam atualizados
-      await conn.query(
-        "UPDATE products p JOIN rental_items ri ON p.id = ri.product_id SET p.status = 'rented' WHERE ri.rental_id = ?",
-        [id],
-      );
+      // 2. Update products: mark as 'rented' (in use by the customer)
+      const items = await tx.rentalItem.findMany({
+        where: { rental_id: id },
+        select: { product_id: true },
+      });
+      await tx.product.updateMany({
+        where: { id: { in: items.map((item) => item.product_id) } },
+        data: { status: 'rented' },
+      });
 
-      await conn.commit();
-      conn.release();
       return true;
-    } catch (error) {
-      await conn.rollback();
-      conn.release();
-      throw error;
-    }
+    });
   }
 
   /**
-   * EDITAR ALUGUEL (Alterar itens, datas ou descontos antes da retirada)
+   * EDIT RENTAL (change items, dates or discounts before pickup)
    */
   static async updateRental(id, data) {
-    const conn = await db.getConnection();
-    try {
-      await conn.beginTransaction();
+    return prisma.$transaction(async (tx) => {
       const { discount, notes, end_date_scheduled, items, status, penalty_fee, start_date } = data;
       // fitting_date uses `'fitting_date' in data` so that undefined = keep current
       // value and null = clear the column.
 
-      // 1. Valida se aluguel pode ser editado. Finalizados/cancelados: nunca.
-      // Retirados/atrasados: apenas campos financeiros (multa, desconto, notas) —
-      // itens, datas e status ficam travados para não afetar o estoque.
-      const [rentalRows] = await conn.query(
-        `SELECT id, status, start_date, end_date_scheduled, total_amount, discount, penalty_fee 
-         FROM rentals WHERE id = ? FOR UPDATE`,
-        [id],
-      );
+      // 1. Validate whether the rental can be edited. Finished/cancelled: never.
+      // Picked up/late: only financial fields (penalty, discount, notes) —
+      // items, dates and status stay locked so stock is not affected.
+      const rentalRows = await tx.$queryRaw`
+        SELECT id, status, start_date, end_date_scheduled, total_amount, discount, penalty_fee
+          FROM rentals WHERE id = ${id} FOR UPDATE
+      `;
       if (rentalRows.length === 0) throw new Error('Aluguel não encontrado');
       const rental = rentalRows[0];
       if (['returned', 'cancelled'].includes(rental.status)) {
@@ -288,196 +320,203 @@ class RentalModel {
       }
 
       const newStatus = status || rental.status;
-      const checkStartDate = start_date || rental.start_date;
-      const checkEndDate = end_date_scheduled || rental.end_date_scheduled;
+      const checkStartDate = start_date ? toStoredDateTime(start_date) : rental.start_date;
+      const checkEndDate = end_date_scheduled
+        ? toStoredDateTime(end_date_scheduled)
+        : rental.end_date_scheduled;
 
-      // 2. Se vierem novos itens, substitui os antigos
+      // 2. If new items were sent, replace the old ones
       if (items && items.length > 0) {
-        // 2a. Libera os produtos antigos (volta para 'available')
-        const [oldItems] = await conn.query(
-          `SELECT product_id FROM rental_items WHERE rental_id = ?`,
-          [id],
-        );
+        // 2a. Release old products (back to 'available')
+        const oldItems = await tx.rentalItem.findMany({
+          where: { rental_id: id },
+          select: { product_id: true },
+        });
         for (const oldItem of oldItems) {
-          await conn.query(
-            `UPDATE products SET status = 'available' WHERE id = ? AND status IN ('reserved', 'rented')`,
-            [oldItem.product_id],
-          );
+          await tx.product.updateMany({
+            where: { id: oldItem.product_id, status: { in: ['reserved', 'rented'] } },
+            data: { status: 'available' },
+          });
         }
 
-        // 2b. Remove os itens antigos
-        await conn.query('DELETE FROM rental_items WHERE rental_id = ?', [id]);
+        // 2b. Remove old items
+        await tx.rentalItem.deleteMany({ where: { rental_id: id } });
 
-        // 2c. Valida e insere os novos itens com atualização de status
+        // 2c. Validate and insert the new items updating status
         for (const item of items) {
-          // Validar sobreposição de datas (exceto budget)
+          // Validate date overlap (except budget)
           if (newStatus !== 'budget') {
-            const [overlap] = await conn.query(
-              `SELECT r.id, r.status, r.start_date, r.end_date_scheduled 
-               FROM rental_items ri
-               JOIN rentals r ON ri.rental_id = r.id
-               WHERE ri.product_id = ?
-                 AND r.id != ?
-                 AND r.status IN ('reserved', 'picked_up', 'late')
-                 AND (
-                   r.status = 'late'
-                   OR (r.start_date < ? AND r.end_date_scheduled > ?)
-                 )
-               LIMIT 1`,
-              [item.product_id, id, checkEndDate, checkStartDate],
-            );
+            const overlap = await tx.rentalItem.findFirst({
+              where: {
+                product_id: item.product_id,
+                rental: {
+                  id: { not: id },
+                  status: { in: ['reserved', 'picked_up', 'late'] },
+                  OR: [
+                    { status: 'late' },
+                    {
+                      start_date: { lt: checkEndDate },
+                      end_date_scheduled: { gt: checkStartDate },
+                    },
+                  ],
+                },
+              },
+              select: {
+                rental: { select: { status: true, start_date: true, end_date_scheduled: true } },
+              },
+            });
 
-            if (overlap.length > 0) {
-              const [productInfo] = await conn.query(
-                'SELECT name, code FROM products WHERE id = ?',
-                [item.product_id],
-              );
-              const existing = overlap[0];
+            if (overlap) {
+              const productInfo = await tx.product.findUnique({
+                where: { id: item.product_id },
+                select: { name: true, code: true },
+              });
+              const existing = overlap.rental;
               const conflictType =
                 existing.status === 'late'
                   ? 'atrasado (devolução pendente)'
                   : `reservado/retirado (${existing.start_date} a ${existing.end_date_scheduled})`;
               throw new Error(
-                `Produto "${productInfo[0]?.name || item.product_id}" já está ${conflictType}.`,
+                `Produto "${productInfo?.name || item.product_id}" já está ${conflictType}.`,
               );
             }
           }
 
-          await conn.query(
-            `INSERT INTO rental_items (id, rental_id, product_id, unit_price, quantity) VALUES (?, ?, ?, ?, ?)`,
-            [uuidv4(), id, item.product_id, item.unit_price, item.quantity || 1],
-          );
+          await tx.rentalItem.create({
+            data: {
+              rental_id: id,
+              product_id: item.product_id,
+              unit_price: item.unit_price,
+              quantity: item.quantity || 1,
+            },
+          });
 
-          // 2d. Atualiza status do produto conforme status do aluguel
+          // 2d. Update product status according to the rental status
           if (newStatus !== 'budget') {
             const productStatus = newStatus === 'picked_up' ? 'rented' : 'reserved';
-            await conn.query(
-              `UPDATE products SET status = ? WHERE id = ? AND status = 'available'`,
-              [productStatus, item.product_id],
-            );
+            await tx.product.updateMany({
+              where: { id: item.product_id, status: 'available' },
+              data: { status: productStatus },
+            });
           }
         }
       }
 
-      // 3. Se o status mudou de/para budget mas itens não foram enviados, atualiza status dos produtos existentes
+      // 3. If the status changed from/to budget but items were not sent, update existing products
       if (rental.status !== newStatus && (rental.status === 'budget' || newStatus === 'budget')) {
-        const [currentItems] = await conn.query(
-          `SELECT product_id FROM rental_items WHERE rental_id = ?`,
-          [id],
-        );
+        const currentItems = await tx.rentalItem.findMany({
+          where: { rental_id: id },
+          select: { product_id: true },
+        });
         if (currentItems.length > 0) {
           if (newStatus === 'budget') {
-            // Voltando para orçamento - libera produtos
+            // Back to budget - release products
             for (const item of currentItems) {
-              await conn.query(
-                `UPDATE products SET status = 'available' WHERE id = ? AND status IN ('reserved', 'rented')`,
-                [item.product_id],
-              );
+              await tx.product.updateMany({
+                where: { id: item.product_id, status: { in: ['reserved', 'rented'] } },
+                data: { status: 'available' },
+              });
             }
           } else {
-            // Saindo do orçamento - reserva produtos
+            // Leaving budget - reserve products
             const productStatus = newStatus === 'picked_up' ? 'rented' : 'reserved';
             for (const item of currentItems) {
-              await conn.query(
-                `UPDATE products SET status = ? WHERE id = ? AND status = 'available'`,
-                [productStatus, item.product_id],
-              );
+              await tx.product.updateMany({
+                where: { id: item.product_id, status: 'available' },
+                data: { status: productStatus },
+              });
             }
           }
         }
       }
 
-      // 4. Recalcula total baseado nos itens ATUAIS do banco (segurança contra manipulação)
-      const [sumResult] = await conn.query(
-        'SELECT COALESCE(SUM(unit_price * quantity), 0) as total FROM rental_items WHERE rental_id = ?',
-        [id],
-      );
-      const totalAmount = parseFloat(sumResult[0].total);
+      // 4. Recalculate total based on CURRENT items in the database (safety against tampering)
+      const sumResult = await tx.$queryRaw`
+        SELECT COALESCE(SUM(unit_price * quantity), 0) AS total FROM rental_items WHERE rental_id = ${id}
+      `;
+      const totalAmount = Number(sumResult[0].total);
       const finalAmount = totalAmount - (discount || 0) + (penalty_fee || 0);
 
-      // 4. Atualiza aluguel
-      let updateSql = `UPDATE rentals SET discount = ?, notes = ?, end_date_scheduled = COALESCE(?, end_date_scheduled), total_amount = ?, penalty_fee = ?, status = ?`;
-      const updateParams = [
-        discount || 0,
-        notes || null,
-        end_date_scheduled,
-        finalAmount,
-        penalty_fee || 0,
-        status || rental.status,
-      ];
-      if ('fitting_date' in data) {
-        updateSql += ', fitting_date = ?';
-        updateParams.push(data.fitting_date ? toMySqlDateTime(data.fitting_date) : null);
+      // 4. Update rental
+      const rentalUpdate = {
+        discount: discount || 0,
+        notes: notes || null,
+        total_amount: finalAmount,
+        penalty_fee: penalty_fee || 0,
+        status: status || rental.status,
+      };
+      if (end_date_scheduled) {
+        rentalUpdate.end_date_scheduled = toStoredDateTime(end_date_scheduled);
       }
-      updateSql += ' WHERE id = ?';
-      updateParams.push(id);
-      await conn.query(updateSql, updateParams);
+      if ('fitting_date' in data) {
+        rentalUpdate.fitting_date = data.fitting_date ? toStoredDateTime(data.fitting_date) : null;
+      }
+      await tx.rental.update({ where: { id }, data: rentalUpdate });
 
-      // 5. Recalcula as parcelas pendentes regulares se o total mudou.
-      // Parcelas de multa (type='penalty') ficam de fora do rateio: o valor
-      // distribuído é o total sem a multa, e a parcela de multa é sincronizada
-      // diretamente com o penalty_fee (sem criar duplicatas).
-      const [pendingInst] = await conn.query(
-        `SELECT id, value FROM installments WHERE rental_id = ? AND status = 'pending' AND type = 'installment' ORDER BY number ASC`,
-        [id],
-      );
+      // 5. Recalculate pending regular installments if the total changed.
+      // Penalty installments (type='penalty') are left out of the split: the
+      // distributed value is the total without the penalty, and the penalty
+      // installment is synced directly with penalty_fee (no duplicates).
+      const pendingInst = await tx.installment.findMany({
+        where: { rental_id: id, status: 'pending', type: 'installment' },
+        select: { id: true, value: true },
+        orderBy: { number: 'asc' },
+      });
       if (pendingInst.length > 0) {
         const regularTotal = finalAmount - (penalty_fee || 0);
         const newInstallmentValue = regularTotal / pendingInst.length;
         for (const inst of pendingInst) {
-          await conn.query(`UPDATE installments SET value = ? WHERE id = ?`, [
-            newInstallmentValue,
-            inst.id,
-          ]);
+          await tx.installment.update({
+            where: { id: inst.id },
+            data: { value: newInstallmentValue },
+          });
         }
       }
 
-      const [existingPenalty] = await conn.query(
-        `SELECT id FROM installments WHERE rental_id = ? AND type = 'penalty' AND status != 'cancelled'`,
-        [id],
-      );
+      const existingPenalty = await tx.installment.findMany({
+        where: { rental_id: id, type: 'penalty', status: { not: 'cancelled' } },
+        select: { id: true },
+      });
       if ((penalty_fee || 0) > 0) {
         if (existingPenalty.length > 0) {
-          await conn.query(`UPDATE installments SET value = ? WHERE id = ?`, [
-            penalty_fee,
-            existingPenalty[0].id,
-          ]);
+          await tx.installment.update({
+            where: { id: existingPenalty[0].id },
+            data: { value: penalty_fee },
+          });
         } else {
-          await conn.query(
-            `INSERT INTO installments (id, rental_id, number, total_installments, value, due_date, status, type)
-             VALUES (?, ?, 999, 999, ?, NOW(), 'pending', 'penalty')`,
-            [uuidv4(), id, penalty_fee],
-          );
+          await tx.installment.create({
+            data: {
+              rental_id: id,
+              number: 999,
+              total_installments: 999,
+              value: penalty_fee,
+              due_date: new Date(),
+              status: 'pending',
+              type: 'penalty',
+            },
+          });
         }
       } else if (existingPenalty.length > 0) {
-        await conn.query(`UPDATE installments SET status = 'cancelled' WHERE id = ?`, [
-          existingPenalty[0].id,
-        ]);
+        await tx.installment.update({
+          where: { id: existingPenalty[0].id },
+          data: { status: 'cancelled' },
+        });
       }
 
-      await conn.commit();
-      conn.release();
       return true;
-    } catch (error) {
-      await conn.rollback();
-      conn.release();
-      throw error;
-    }
+    });
   }
 
   /**
-   * PRORROGAR ALUGUEL (Cliente ficou mais dias)
+   * EXTEND RENTAL (customer kept the items for more days)
    */
   static async extendRental(id, newEndDate, extraAmount = 0) {
-    const conn = await db.getConnection();
-    try {
-      await conn.beginTransaction();
-
-      // 1. Trava o aluguel e valida estado (não pode estender returned/cancelled/budget/reserved)
-      const [rentalRows] = await conn.query(
-        `SELECT id, status, start_date, end_date_scheduled, total_amount FROM rentals WHERE id = ? FOR UPDATE`,
-        [id],
-      );
+    return prisma.$transaction(async (tx) => {
+      // 1. Lock the rental and validate state (cannot extend returned/cancelled/budget/reserved)
+      const rentalRows = await tx.$queryRaw`
+        SELECT id, status, start_date, end_date_scheduled, total_amount
+          FROM rentals WHERE id = ${id} FOR UPDATE
+      `;
       if (rentalRows.length === 0) throw new Error('Aluguel não encontrado');
       const rental = rentalRows[0];
 
@@ -486,62 +525,56 @@ class RentalModel {
         throw new Error(`Não é possível prorrogar aluguel com status "${rental.status}"`);
       }
 
-      // 2. Valida se nova data é posterior à atual
+      // 2. Validate the new date is after the current one
       const currentEnd = new Date(rental.end_date_scheduled);
       const newEnd = new Date(newEndDate);
       if (newEnd <= currentEnd) {
         throw new Error('Nova data de devolução deve ser posterior à data atual');
       }
 
-      // 3. Atualiza aluguel (data + valor total)
-      await conn.query(
-        `UPDATE rentals SET end_date_scheduled = ?, total_amount = total_amount + ? WHERE id = ?`,
-        [newEndDate, extraAmount, id],
-      );
+      // 3. Update rental (date + total amount)
+      await tx.rental.update({
+        where: { id },
+        data: {
+          end_date_scheduled: toStoredDateTime(newEndDate),
+          total_amount: { increment: extraAmount },
+        },
+      });
 
-      // 4. Recalcula parcelas pendentes (rateia valor extra nas parcelas a vencer)
-      const [pendingInst] = await conn.query(
-        `SELECT id, value FROM installments WHERE rental_id = ? AND status = 'pending' AND type = 'installment' ORDER BY number ASC`,
-        [id],
-      );
+      // 4. Recalculate pending installments (split the extra amount across them)
+      const pendingInst = await tx.installment.findMany({
+        where: { rental_id: id, status: 'pending', type: 'installment' },
+        select: { id: true, value: true },
+        orderBy: { number: 'asc' },
+      });
       if (pendingInst.length > 0 && extraAmount > 0) {
         const extraPerInstallment = extraAmount / pendingInst.length;
         for (const inst of pendingInst) {
-          const newValue = parseFloat(inst.value) + extraPerInstallment;
-          await conn.query(`UPDATE installments SET value = ? WHERE id = ?`, [newValue, inst.id]);
+          const newValue = Number(inst.value) + extraPerInstallment;
+          await tx.installment.update({ where: { id: inst.id }, data: { value: newValue } });
         }
       }
 
-      await conn.commit();
-      conn.release();
       return true;
-    } catch (error) {
-      await conn.rollback();
-      conn.release();
-      throw error;
-    }
+    });
   }
 
   /**
-   * DEVOLUÇÃO (Corrigido para usar end_date_real e aceitar multa)
+   * RETURN (uses end_date_real and accepts a penalty fee)
    */
   static async returnRental(id, penaltyFee = 0, makeAvailable = false) {
-    const conn = await db.getConnection();
-    try {
-      await conn.beginTransaction();
-
-      // 1. Trava aluguel e valida estado (protege contra double-return)
-      const [rentalRows] = await conn.query(
-        `SELECT id, status, start_date, end_date_scheduled, total_amount, discount, penalty_fee 
-         FROM rentals WHERE id = ? AND status NOT IN ('returned', 'cancelled') FOR UPDATE`,
-        [id],
-      );
+    return prisma.$transaction(async (tx) => {
+      // 1. Lock the rental and validate state (protects against double-return)
+      const rentalRows = await tx.$queryRaw`
+        SELECT id, status, start_date, end_date_scheduled, total_amount, discount, penalty_fee
+          FROM rentals WHERE id = ${id} AND status NOT IN ('returned', 'cancelled') FOR UPDATE
+      `;
       if (rentalRows.length === 0) {
         throw new Error('Aluguel não encontrado ou já finalizado/cancelado');
       }
       const rental = rentalRows[0];
 
-      // 2. Calcula multa automática por atraso (se não vier valor do frontend)
+      // 2. Calculate automatic late penalty (when no value comes from the frontend)
       let finalPenaltyFee = penaltyFee;
       if (penaltyFee === 0) {
         const scheduledEnd = new Date(rental.end_date_scheduled);
@@ -552,124 +585,116 @@ class RentalModel {
             1,
             Math.ceil((scheduledEnd - new Date(rental.start_date)) / (1000 * 60 * 60 * 24)),
           );
-          const dailyRate = rental.total_amount / rentalDays;
-          // Regra de negócio: 10% da diária por dia de atraso (ajuste conforme sua regra)
+          const dailyRate = Number(rental.total_amount) / rentalDays;
+          // Business rule: 10% of the daily rate per late day
           finalPenaltyFee = daysLate * dailyRate * 0.1;
         }
       }
 
-      // 3. Atualiza status dos produtos conforme opção
-      const [items] = await conn.query('SELECT product_id FROM rental_items WHERE rental_id = ?', [
-        id,
-      ]);
+      // 3. Update product status according to the option
+      const items = await tx.rentalItem.findMany({
+        where: { rental_id: id },
+        select: { product_id: true },
+      });
       const targetStatus = makeAvailable ? 'available' : 'maintenance';
       for (const item of items) {
-        await conn.query('UPDATE products SET status = ? WHERE id = ?', [
-          targetStatus,
-          item.product_id,
-        ]);
+        await tx.product.updateMany({
+          where: { id: item.product_id },
+          data: { status: targetStatus },
+        });
       }
 
-      // 4. Finaliza aluguel com data real e multa calculada.
-      // O total_amount segue a convenção do sistema: itens - desconto + multa,
-      // então a multa passa a fazer parte do saldo devedor.
-      const [sumResult] = await conn.query(
-        'SELECT COALESCE(SUM(unit_price * quantity), 0) AS total FROM rental_items WHERE rental_id = ?',
-        [id],
-      );
+      // 4. Finish the rental with the real date and calculated penalty.
+      // total_amount follows the system convention: items - discount + penalty,
+      // so the penalty becomes part of the outstanding balance.
+      const sumResult = await tx.$queryRaw`
+        SELECT COALESCE(SUM(unit_price * quantity), 0) AS total FROM rental_items WHERE rental_id = ${id}
+      `;
       const finalTotal =
-        parseFloat(sumResult[0].total) - parseFloat(rental.discount || 0) + finalPenaltyFee;
-      await conn.query(
-        `UPDATE rentals SET status = 'returned', end_date_real = NOW(), penalty_fee = ?, total_amount = ? WHERE id = ?`,
-        [finalPenaltyFee, finalTotal, id],
-      );
+        Number(sumResult[0].total) - Number(rental.discount || 0) + finalPenaltyFee;
+      await tx.rental.update({
+        where: { id },
+        data: {
+          status: 'returned',
+          end_date_real: new Date(),
+          penalty_fee: finalPenaltyFee,
+          total_amount: finalTotal,
+        },
+      });
 
-      // 5. Se houver multa, cria (ou atualiza) a parcela extra de "penalty".
-      // A checagem torna a devolução idempotente: uma segunda devolução não
-      // pode criar parcelas de multa duplicadas.
-      const [existingPenalty] = await conn.query(
-        `SELECT id FROM installments WHERE rental_id = ? AND type = 'penalty' AND status != 'cancelled'`,
-        [id],
-      );
+      // 5. If there is a penalty, create (or update) the extra "penalty" installment.
+      // The check makes the return idempotent: a second return cannot create
+      // duplicated penalty installments.
+      const existingPenalty = await tx.installment.findMany({
+        where: { rental_id: id, type: 'penalty', status: { not: 'cancelled' } },
+        select: { id: true },
+      });
       if (finalPenaltyFee > 0) {
         if (existingPenalty.length > 0) {
-          await conn.query(`UPDATE installments SET value = ? WHERE id = ?`, [
-            finalPenaltyFee,
-            existingPenalty[0].id,
-          ]);
+          await tx.installment.update({
+            where: { id: existingPenalty[0].id },
+            data: { value: finalPenaltyFee },
+          });
         } else {
-          const instId = uuidv4();
-          await conn.query(
-            `INSERT INTO installments (id, rental_id, number, total_installments, value, due_date, status, type)
-             VALUES (?, ?, 999, 999, ?, NOW(), 'pending', 'penalty')`,
-            [instId, id, finalPenaltyFee],
-          );
+          await tx.installment.create({
+            data: {
+              rental_id: id,
+              number: 999,
+              total_installments: 999,
+              value: finalPenaltyFee,
+              due_date: new Date(),
+              status: 'pending',
+              type: 'penalty',
+            },
+          });
         }
       } else if (existingPenalty.length > 0) {
         // Penalty removed on a re-return: cancel the leftover penalty installment
-        await conn.query(`UPDATE installments SET status = 'cancelled' WHERE id = ?`, [
-          existingPenalty[0].id,
-        ]);
+        await tx.installment.update({
+          where: { id: existingPenalty[0].id },
+          data: { status: 'cancelled' },
+        });
       }
 
-      await conn.commit();
-      conn.release();
       return { penaltyFee: finalPenaltyFee };
-    } catch (error) {
-      await conn.rollback();
-      conn.release();
-      throw error;
-    }
+    });
   }
 
   /**
-   * Cancela uma reserva e libera os produtos imediatamente
+   * Cancel a reservation and release the products immediately
    */
   static async cancelRental(id) {
-    const conn = await db.getConnection();
-    try {
-      await conn.beginTransaction();
+    return prisma.$transaction(async (tx) => {
+      // 1. Fetch items
+      const items = await tx.rentalItem.findMany({
+        where: { rental_id: id },
+        select: { product_id: true },
+      });
 
-      // 1. Busca itens
-      const [items] = await conn.query('SELECT product_id FROM rental_items WHERE rental_id = ?', [
-        id,
-      ]);
-
-      // 2. Libera produtos (voltam a ficar available)
+      // 2. Release products (back to available)
       for (const item of items) {
-        await conn.query("UPDATE products SET status = 'available' WHERE id = ?", [
-          item.product_id,
-        ]);
+        await tx.product.updateMany({
+          where: { id: item.product_id },
+          data: { status: 'available' },
+        });
       }
 
-      // 3. Atualiza status do aluguel
-      // Nota: As parcelas financeiras podem ser canceladas aqui também se desejar,
-      // mas vamos manter simples por enquanto.
-      await conn.query("UPDATE rentals SET status = 'cancelled' WHERE id = ?", [id]);
+      // 3. Update rental status
+      await tx.rental.updateMany({ where: { id }, data: { status: 'cancelled' } });
 
-      await conn.commit();
-      conn.release();
       return true;
-    } catch (error) {
-      await conn.rollback();
-      conn.release();
-      throw error;
-    }
+    });
   }
 
   /**
-   * HARD DELETE - Exclusão física (apenas para admin/proprietario e status cancelled)
+   * HARD DELETE - Physical removal (admin/owner only, status must be cancelled)
    */
   static async deleteRental(id) {
-    const conn = await db.getConnection();
-    try {
-      await conn.beginTransaction();
-
-      // 1. Verifica se existe e status
-      const [rentalRows] = await conn.query(
-        `SELECT id, status FROM rentals WHERE id = ? FOR UPDATE`,
-        [id],
-      );
+    return prisma.$transaction(async (tx) => {
+      // 1. Check existence and status
+      const rentalRows = await tx.$queryRaw`
+        SELECT id, status FROM rentals WHERE id = ${id} FOR UPDATE
+      `;
       if (rentalRows.length === 0) {
         throw new Error('Aluguel não encontrado');
       }
@@ -678,23 +703,17 @@ class RentalModel {
         throw new Error('Apenas itens cancelados podem ser excluídos permanentemente');
       }
 
-      // 2. Deleta itens do aluguel (rental_items)
-      await conn.query('DELETE FROM rental_items WHERE rental_id = ?', [id]);
+      // 2. Delete rental items
+      await tx.rentalItem.deleteMany({ where: { rental_id: id } });
 
-      // 3. Deleta parcelas/financeiro (installments)
-      await conn.query('DELETE FROM installments WHERE rental_id = ?', [id]);
+      // 3. Delete installments
+      await tx.installment.deleteMany({ where: { rental_id: id } });
 
-      // 4. Deleta o aluguel
-      await conn.query('DELETE FROM rentals WHERE id = ?', [id]);
+      // 4. Delete the rental
+      await tx.rental.deleteMany({ where: { id } });
 
-      await conn.commit();
-      conn.release();
       return true;
-    } catch (error) {
-      await conn.rollback();
-      conn.release();
-      throw error;
-    }
+    });
   }
 }
 

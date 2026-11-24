@@ -75,7 +75,7 @@ exports.createCustomer = async (req, res) => {
 
     res.status(201).json({ status: 'success', data: newCustomer });
   } catch (error) {
-    if (error.code === 'ER_DUP_ENTRY') {
+    if (error.code === 'P2002') {
       return res
         .status(409)
         .json({ status: 'error', message: 'Dados duplicados (CPF ou RG já existem).' });

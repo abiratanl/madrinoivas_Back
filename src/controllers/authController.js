@@ -1,10 +1,9 @@
 const crypto = require('crypto'); // Built-in Node module
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
-const db = require('../config/database');
+const prisma = require('../config/prisma');
 const User = require('../models/UserModel'); // Import User Model for 'create' logic
 const emailService = require('../services/emailService');
-
 
 /**
  * Helper function to generate JWT Token
@@ -13,8 +12,8 @@ const emailService = require('../services/emailService');
 const signToken = (id, email, role, storeId) => {
   return jwt.sign(
     { id, email, role, storeId }, // Payload
-    process.env.JWT_SECRET, 
-    { expiresIn: process.env.JWT_EXPIRES_IN || '1h' }
+    process.env.JWT_SECRET,
+    { expiresIn: process.env.JWT_EXPIRES_IN || '1h' },
   );
 };
 
@@ -36,7 +35,7 @@ exports.register = async (req, res) => {
       email,
       password,
       store_id: store_id || null, // Ensure null if empty
-      role: role || 'customer'
+      role: role || 'customer',
     });
 
     // 3. Generate Token (Optional: auto-login after register)
@@ -47,17 +46,16 @@ exports.register = async (req, res) => {
       message: 'User created successfully',
       token,
       data: {
-        user: newUser
-      }
+        user: newUser,
+      },
     });
-
   } catch (error) {
-    // Handle Duplicate Email
-    if (error.code === 'ER_DUP_ENTRY') {
+    // Handle Duplicate Email (Prisma unique constraint violation)
+    if (error.code === 'P2002') {
       return res.status(400).json({ status: 'error', message: 'Email already in use.' });
     }
-    // Handle Invalid Store ID
-    if (error.code === 'ER_NO_REFERENCED_ROW_2') {
+    // Handle Invalid Store ID (Prisma foreign key violation)
+    if (error.code === 'P2003') {
       return res.status(400).json({ status: 'error', message: 'Invalid Store ID provided.' });
     }
     console.error('Register Error:', error);
@@ -82,10 +80,8 @@ exports.login = async (req, res) => {
       });
     }
 
-    // 2. Check if user exists
-    // We select * so 'store_id' is included automatically
-    const [rows] = await db.query('SELECT * FROM users WHERE email = ?', [email]);
-    const user = rows[0];
+    // 2. Check if user exists (full row: password, store_id, role, etc.)
+    const user = await User.findByEmail(email);
 
     if (!user) {
       return res.status(401).json({
@@ -117,9 +113,9 @@ exports.login = async (req, res) => {
     // If user is 'attendant' (staff) but has no store assigned, warn or block.
     // =================================================================
     if (user.role === 'attendant' && !user.store_id) {
-       console.warn(`[Auth Warning] Staff user ${user.id} has no Store ID assigned.`);
-       // Optional: Block login if strict mode is desired
-       // return res.status(403).json({ status: 'error', message: 'Staff account configuration error.' });
+      console.warn(`[Auth Warning] Staff user ${user.id} has no Store ID assigned.`);
+      // Optional: Block login if strict mode is desired
+      // return res.status(403).json({ status: 'error', message: 'Staff account configuration error.' });
     }
 
     // =================================================================
@@ -170,14 +166,11 @@ exports.forgotPassword = async (req, res) => {
   try {
     const { email } = req.body;
     if (!email) {
-      return res
-        .status(400)
-        .json({ status: 'error', message: 'Please provide a valid Email.' });
+      return res.status(400).json({ status: 'error', message: 'Please provide a valid Email.' });
     }
 
     // 1. Check if user exists
-    const [rows] = await db.query('SELECT * FROM users WHERE email = ?', [email]);
-    const user = rows[0];
+    const user = await User.findByEmail(email);
 
     if (!user) {
       // Security: Do not reveal if user exists or not
@@ -193,14 +186,14 @@ exports.forgotPassword = async (req, res) => {
     // 3. Hash the token to save in DB
     const passwordResetToken = crypto.createHash('sha256').update(resetToken).digest('hex');
 
-    // 4. Save to Database using MySQL Time (DATE_ADD)
-    await db.query(
-      `UPDATE users 
-       SET password_reset_token = ?, 
-           password_reset_expires = DATE_ADD(NOW(), INTERVAL 10 MINUTE) 
-       WHERE email = ?`,
-      [passwordResetToken, email],
-    );
+    // 4. Save to Database with a 10-minute expiration
+    await prisma.user.updateMany({
+      where: { email },
+      data: {
+        password_reset_token: passwordResetToken,
+        password_reset_expires: new Date(Date.now() + 10 * 60 * 1000),
+      },
+    });
 
     // 5. Email Sending
     const resetURL = `${req.protocol}://${req.get('host')}/api/auth/reset-password/${resetToken}`;
@@ -219,11 +212,11 @@ exports.forgotPassword = async (req, res) => {
     
     Se você não solicitou essa alteração, por favor ignore este e-mail.
   `;
-    
+
     await emailService.sendEmail({
       to: user.email,
       subject: 'Recuperação de Senha (Válido por 10 min)',
-      text: message
+      text: message,
     });
 
     res.status(200).json({
@@ -248,22 +241,19 @@ exports.resetPassword = async (req, res) => {
     const { password } = req.body;
 
     if (!password) {
-        return res.status(400).json({ message: 'Por favor, informe a nova senha.' });
+      return res.status(400).json({ message: 'Por favor, informe a nova senha.' });
     }
 
     // 2. Hashear o token recebido (CRUCIAL: O banco guarda o hash, não o token puro)
-    const hashedToken = crypto
-      .createHash('sha256')
-      .update(token)
-      .digest('hex');
+    const hashedToken = crypto.createHash('sha256').update(token).digest('hex');
 
     // 3. Buscar usuário (Delegamos a query para o Model)
     const user = await User.findByResetToken(hashedToken);
 
     if (!user) {
-      return res.status(400).json({ 
-        status: 'error', 
-        message: 'O token é inválido ou expirou.' 
+      return res.status(400).json({
+        status: 'error',
+        message: 'O token é inválido ou expirou.',
       });
     }
 
@@ -278,7 +268,6 @@ exports.resetPassword = async (req, res) => {
       status: 'success',
       message: 'Senha alterada com sucesso! Faça login com a nova senha.',
     });
-
   } catch (error) {
     console.error('Reset Password Error:', error);
     res.status(500).json({ status: 'error', message: 'Erro interno ao redefinir senha.' });
@@ -303,8 +292,7 @@ exports.changePassword = async (req, res) => {
     }
 
     // 3. We searched for the user in the database to check their current password.
-    const [rows] = await db.query('SELECT * FROM users WHERE id = ?', [userId]);
-    const user = rows[0];
+    const user = await prisma.user.findUnique({ where: { id: userId } });
 
     if (!user) {
       return res.status(404).json({ message: 'User not found.' });
@@ -320,10 +308,10 @@ exports.changePassword = async (req, res) => {
     const newHash = await bcrypt.hash(newPassword, 10);
 
     // 6. Update the database and remove the must_change_password flag.
-    await db.query('UPDATE users SET password = ?, must_change_password = FALSE WHERE id = ?', [
-      newHash,
-      userId,
-    ]);
+    await prisma.user.updateMany({
+      where: { id: userId },
+      data: { password: newHash, must_change_password: false },
+    });
 
     res.status(200).json({
       status: 'success',

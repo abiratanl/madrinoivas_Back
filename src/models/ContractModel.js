@@ -1,5 +1,4 @@
-const db = require('../config/database');
-const { v4: uuidv4 } = require('uuid');
+const prisma = require('../config/prisma');
 
 const DELIVERY_STATUS_COLUMNS = {
   whatsapp: 'whatsapp_delivery_status',
@@ -29,34 +28,28 @@ class ContractModel {
       draftPdfPath = null,
       signedPdfPath = null,
     },
-    connection = null,
+    tx = null,
   ) {
-    const executor = connection || db;
-    const contractId = id || uuidv4();
-    await executor.query(
-      `INSERT INTO contracts
-        (id, rental_id, customer_id, contract_number, status, lessee_signature,
-         document_hash, signed_at, signer_ip, device_user_agent, draft_pdf_path,
-         signed_pdf_path, issued_at, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        contractId,
-        rentalId,
-        customerId,
-        contractNumber,
+    const client = tx || prisma;
+    const created = await client.contract.create({
+      data: {
+        ...(id ? { id } : {}),
+        rental_id: rentalId,
+        customer_id: customerId,
+        contract_number: contractNumber,
         status,
-        lesseeSignature,
-        documentHash,
-        signedAt,
-        signerIp,
-        deviceUserAgent,
-        draftPdfPath,
-        signedPdfPath,
-        issuedAt,
-        createdBy || null,
-      ],
-    );
-    return ContractModel.findById(contractId, executor);
+        lessee_signature: lesseeSignature,
+        document_hash: documentHash,
+        signed_at: signedAt,
+        signer_ip: signerIp,
+        device_user_agent: deviceUserAgent,
+        draft_pdf_path: draftPdfPath,
+        signed_pdf_path: signedPdfPath,
+        issued_at: issuedAt,
+        created_by: createdBy || null,
+      },
+    });
+    return ContractModel.findById(created.id, client);
   }
 
   /**
@@ -65,20 +58,19 @@ class ContractModel {
    * locks the current last row and the unique index on contract_number is the
    * final guard against concurrent inserts.
    */
-  static async generateContractNumber({ prefix = 'MADRI', year, connection }) {
-    const executor = connection || db;
+  static async generateContractNumber({ prefix = 'MADRI', year, connection: tx }) {
+    const client = tx || prisma;
     const contractYear = year || new Date().getFullYear();
     const numberPrefix = `${prefix}-${contractYear}-`;
 
-    const [rows] = await executor.query(
-      `SELECT contract_number
-         FROM contracts
-        WHERE contract_number LIKE ?
-        ORDER BY CAST(SUBSTRING_INDEX(contract_number, '-', -1) AS UNSIGNED) DESC
-        LIMIT 1
-        FOR UPDATE`,
-      [`${numberPrefix}%`],
-    );
+    const rows = await client.$queryRaw`
+      SELECT contract_number
+        FROM contracts
+       WHERE contract_number LIKE ${`${numberPrefix}%`}
+       ORDER BY CAST(split_part(contract_number, '-', -1) AS INTEGER) DESC
+       LIMIT 1
+       FOR UPDATE
+    `;
 
     let nextSequence = 1;
     if (rows[0]?.contract_number) {
@@ -97,18 +89,14 @@ class ContractModel {
   static async updateDraft(
     id,
     { documentHash, draftPdfPath, status = 'pending_signature' },
-    connection = null,
+    tx = null,
   ) {
-    const executor = connection || db;
-    await executor.query(
-      `UPDATE contracts
-          SET document_hash = ?,
-              draft_pdf_path = ?,
-              status = ?
-        WHERE id = ?`,
-      [documentHash, draftPdfPath, status, id],
-    );
-    return ContractModel.findById(id, executor);
+    const client = tx || prisma;
+    await client.contract.updateMany({
+      where: { id },
+      data: { document_hash: documentHash, draft_pdf_path: draftPdfPath, status },
+    });
+    return ContractModel.findById(id, client);
   }
 
   /**
@@ -119,38 +107,36 @@ class ContractModel {
     id,
     { lesseeSignature, signedAt, signerIp, deviceUserAgent, signedPdfPath },
   ) {
-    await db.query(
-      `UPDATE contracts
-          SET status = 'signed',
-              lessee_signature = ?,
-              signed_at = ?,
-              signer_ip = ?,
-              device_user_agent = ?,
-              signed_pdf_path = ?
-        WHERE id = ?`,
-      [lesseeSignature, signedAt, signerIp || null, deviceUserAgent || null, signedPdfPath, id],
-    );
+    await prisma.contract.updateMany({
+      where: { id },
+      data: {
+        status: 'signed',
+        lessee_signature: lesseeSignature,
+        signed_at: signedAt,
+        signer_ip: signerIp || null,
+        device_user_agent: deviceUserAgent || null,
+        signed_pdf_path: signedPdfPath,
+      },
+    });
     return ContractModel.findById(id);
   }
 
   /**
    * Finds a contract by id.
    */
-  static async findById(id, connection = null) {
-    const executor = connection || db;
-    const [rows] = await executor.query('SELECT * FROM contracts WHERE id = ?', [id]);
-    return rows[0] || null;
+  static async findById(id, tx = null) {
+    const client = tx || prisma;
+    return client.contract.findUnique({ where: { id } });
   }
 
   /**
    * Lists all contracts issued for a rental, most recent first.
    */
   static async findByRentalId(rentalId) {
-    const [rows] = await db.query(
-      'SELECT * FROM contracts WHERE rental_id = ? ORDER BY issued_at DESC',
-      [rentalId],
-    );
-    return rows;
+    return prisma.contract.findMany({
+      where: { rental_id: rentalId },
+      orderBy: { issued_at: 'desc' },
+    });
   }
 
   /**
@@ -158,14 +144,10 @@ class ContractModel {
    * hash are kept as audit evidence; a new contract can then be issued.
    */
   static async cancel(id, notes) {
-    await db.query(
-      `UPDATE contracts
-          SET status = 'cancelled',
-              notes = ?
-        WHERE id = ?
-          AND status <> 'cancelled'`,
-      [notes, id],
-    );
+    await prisma.contract.updateMany({
+      where: { id, status: { not: 'cancelled' } },
+      data: { status: 'cancelled', notes },
+    });
     return ContractModel.findById(id);
   }
 
@@ -178,7 +160,7 @@ class ContractModel {
     if (!column) {
       throw new Error(`Unknown delivery channel: ${channel}`);
     }
-    await db.query(`UPDATE contracts SET ${column} = ? WHERE id = ?`, [status, id]);
+    await prisma.contract.updateMany({ where: { id }, data: { [column]: status } });
   }
 }
 

@@ -1,127 +1,116 @@
-const db = require('../config/database');
-const { v4: uuidv4 } = require('uuid');
+const prisma = require('../config/prisma');
 
 class PaymentModel {
   /**
    * Registers a payment and updates the linked installment (if any)
    */
   static async create(data) {
-    const conn = await db.getConnection();
-    try {
-      await conn.beginTransaction();
-
-      const paymentId = uuidv4();
+    return prisma.$transaction(async (tx) => {
       const { rental_id, installment_id, user_id, amount, payment_method, type, notes } = data;
 
       // 1. Insert the Payment (receipt)
-      await conn.query(
-        `INSERT INTO payments (id, rental_id, installment_id, user_id, amount, type, payment_method, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          paymentId,
+      const payment = await tx.payment.create({
+        data: {
           rental_id,
-          installment_id || null,
+          installment_id: installment_id || null,
           user_id,
           amount,
-          type || 'spontaneous',
+          type: type || 'spontaneous',
           payment_method,
-          notes || null,
-        ],
-      );
+          notes: notes || null,
+        },
+      });
 
       // 2. Update the linked Installment (if any)
       if (installment_id) {
         // Fetch current installment info with a row lock to avoid race conditions
-        const [rows] = await conn.query('SELECT * FROM installments WHERE id = ? FOR UPDATE', [
-          installment_id,
-        ]);
+        const rows = await tx.$queryRaw`
+          SELECT * FROM installments WHERE id = ${installment_id} FOR UPDATE
+        `;
         const installment = rows[0];
 
         if (installment) {
-          const newPaidAmount = parseFloat(installment.amount_paid) + parseFloat(amount);
-          const totalValue = parseFloat(installment.value);
+          const newPaidAmount = Number(installment.amount_paid) + Number(amount);
+          const totalValue = Number(installment.value);
 
           // Status: 'paid' when fully covered (small float margin), otherwise 'partially_paid'
           const isFullyPaid = newPaidAmount >= totalValue - 0.01;
           const newStatus = isFullyPaid ? 'paid' : 'partially_paid';
 
           // paid_at is only stamped when the installment becomes fully paid
-          await conn.query(
-            `UPDATE installments 
-             SET amount_paid = ?, status = ?, paid_at = ? 
-             WHERE id = ?`,
-            [newPaidAmount, newStatus, isFullyPaid ? new Date() : null, installment_id],
-          );
+          await tx.installment.update({
+            where: { id: installment_id },
+            data: {
+              amount_paid: newPaidAmount,
+              status: newStatus,
+              paid_at: isFullyPaid ? new Date() : null,
+            },
+          });
         }
       }
 
-      await conn.commit();
-      conn.release();
-      return { id: paymentId, ...data };
-    } catch (error) {
-      await conn.rollback();
-      conn.release();
-      throw error;
-    }
+      return { id: payment.id, ...data };
+    });
   }
 
   /**
    * Sum of confirmed payments already registered for a rental
    */
   static async getTotalPaidByRentalId(rentalId) {
-    const [rows] = await db.query(
-      `SELECT COALESCE(SUM(amount), 0) AS total_paid
-       FROM payments
-       WHERE rental_id = ? AND status != 'cancelled'`,
-      [rentalId],
-    );
-    return parseFloat(rows[0].total_paid);
+    const result = await prisma.payment.aggregate({
+      _sum: { amount: true },
+      where: { rental_id: rentalId, status: { not: 'cancelled' } },
+    });
+    return Number(result._sum.amount || 0);
   }
 
   /**
    * Find a single installment by id (used to validate payment linkage)
    */
   static async findInstallmentById(id) {
-    const [rows] = await db.query('SELECT * FROM installments WHERE id = ?', [id]);
-    return rows[0] || null;
+    return prisma.installment.findUnique({ where: { id } });
   }
 
   /**
-   * Lista pagamentos de um aluguel específico
+   * Lists payments of a specific rental
    */
   static async findByRentalId(rentalId) {
-    const sql = `
-      SELECT p.*, u.name as user_name, cu.name as cancelled_by_name
-      FROM payments p
-      JOIN users u ON p.user_id = u.id
-      LEFT JOIN users cu ON p.cancelled_by = cu.id
-      WHERE p.rental_id = ?
-      ORDER BY p.paid_at DESC
-    `;
-    const [rows] = await db.query(sql, [rentalId]);
-    return rows;
+    const rows = await prisma.payment.findMany({
+      where: { rental_id: rentalId },
+      include: {
+        user: { select: { name: true } },
+        cancelled_user: { select: { name: true } },
+      },
+      orderBy: { paid_at: 'desc' },
+    });
+
+    return rows.map(({ user, cancelled_user, ...row }) => ({
+      ...row,
+      user_name: user.name,
+      cancelled_by_name: cancelled_user ? cancelled_user.name : null,
+    }));
   }
 
   /**
    * Find a single payment by id (with the name of the user who registered it)
    */
   static async findById(id) {
-    const [rows] = await db.query(
-      `SELECT p.*, u.name as user_name
-       FROM payments p
-       JOIN users u ON p.user_id = u.id
-       WHERE p.id = ?`,
-      [id],
-    );
-    return rows[0] || null;
+    const row = await prisma.payment.findUnique({
+      where: { id },
+      include: { user: { select: { name: true } } },
+    });
+    if (!row) return null;
+
+    const { user, ...payment } = row;
+    return { ...payment, user_name: user.name };
   }
 
   /**
    * Recomputes an installment status after its amount_paid changes.
    * paid_at is stamped only on the transition to 'paid'.
    */
-  static async _syncInstallmentStatus(conn, installment, newAmountPaid) {
-    const totalValue = parseFloat(installment.value);
+  static async _syncInstallmentStatus(tx, installment, newAmountPaid) {
+    const totalValue = Number(installment.value);
 
     let newStatus;
     let paidAt = null;
@@ -135,10 +124,10 @@ class PaymentModel {
       newStatus = 'partially_paid';
     }
 
-    await conn.query(
-      'UPDATE installments SET amount_paid = ?, status = ?, paid_at = ? WHERE id = ?',
-      [Math.max(newAmountPaid, 0), newStatus, paidAt, installment.id],
-    );
+    await tx.installment.update({
+      where: { id: installment.id },
+      data: { amount_paid: Math.max(newAmountPaid, 0), status: newStatus, paid_at: paidAt },
+    });
   }
 
   /**
@@ -146,72 +135,47 @@ class PaymentModel {
    * installment and applying the new amount/link.
    */
   static async update(id, data, oldPayment) {
-    const conn = await db.getConnection();
-    try {
-      await conn.beginTransaction();
-
-      const newAmount = data.amount !== undefined ? data.amount : parseFloat(oldPayment.amount);
+    return prisma.$transaction(async (tx) => {
+      const newAmount = data.amount !== undefined ? data.amount : Number(oldPayment.amount);
       const newInstallmentId =
         data.installment_id !== undefined ? data.installment_id : oldPayment.installment_id;
 
       // 1. Revert the effect on the old installment (row lock)
       if (oldPayment.installment_id) {
-        const [rows] = await conn.query('SELECT * FROM installments WHERE id = ? FOR UPDATE', [
-          oldPayment.installment_id,
-        ]);
+        const rows = await tx.$queryRaw`
+          SELECT * FROM installments WHERE id = ${oldPayment.installment_id} FOR UPDATE
+        `;
         if (rows[0]) {
-          const reverted = parseFloat(rows[0].amount_paid) - parseFloat(oldPayment.amount);
-          await this._syncInstallmentStatus(conn, rows[0], reverted);
+          const reverted = Number(rows[0].amount_paid) - Number(oldPayment.amount);
+          await this._syncInstallmentStatus(tx, rows[0], reverted);
         }
       }
 
       // 2. Apply the effect on the new installment (row lock)
       if (newInstallmentId) {
-        const [rows] = await conn.query('SELECT * FROM installments WHERE id = ? FOR UPDATE', [
-          newInstallmentId,
-        ]);
+        const rows = await tx.$queryRaw`
+          SELECT * FROM installments WHERE id = ${newInstallmentId} FOR UPDATE
+        `;
         if (rows[0]) {
-          const applied = parseFloat(rows[0].amount_paid) + newAmount;
-          await this._syncInstallmentStatus(conn, rows[0], applied);
+          const applied = Number(rows[0].amount_paid) + newAmount;
+          await this._syncInstallmentStatus(tx, rows[0], applied);
         }
       }
 
       // 3. Update only the provided payment fields
-      const fields = [];
-      const params = [];
-      if (data.amount !== undefined) {
-        fields.push('amount = ?');
-        params.push(data.amount);
-      }
-      if (data.type !== undefined) {
-        fields.push('type = ?');
-        params.push(data.type);
-      }
-      if (data.payment_method !== undefined) {
-        fields.push('payment_method = ?');
-        params.push(data.payment_method);
-      }
-      if (data.installment_id !== undefined) {
-        fields.push('installment_id = ?');
-        params.push(data.installment_id);
-      }
-      if (data.notes !== undefined) {
-        fields.push('notes = ?');
-        params.push(data.notes);
-      }
-      if (fields.length > 0) {
-        params.push(id);
-        await conn.query(`UPDATE payments SET ${fields.join(', ')} WHERE id = ?`, params);
+      const fields = {};
+      if (data.amount !== undefined) fields.amount = data.amount;
+      if (data.type !== undefined) fields.type = data.type;
+      if (data.payment_method !== undefined) fields.payment_method = data.payment_method;
+      if (data.installment_id !== undefined) fields.installment_id = data.installment_id;
+      if (data.notes !== undefined) fields.notes = data.notes;
+
+      if (Object.keys(fields).length > 0) {
+        await tx.payment.updateMany({ where: { id }, data: fields });
       }
 
-      await conn.commit();
-      conn.release();
       return { ...oldPayment, ...data };
-    } catch (error) {
-      await conn.rollback();
-      conn.release();
-      throw error;
-    }
+    });
   }
 
   /**
@@ -219,16 +183,13 @@ class PaymentModel {
    * Throws an Error('PAYMENT_ALREADY_CANCELLED') when already cancelled.
    */
   static async cancel(id, cancelledBy, reason) {
-    const conn = await db.getConnection();
-    try {
-      await conn.beginTransaction();
-
+    return prisma.$transaction(async (tx) => {
       // 1. Lock the payment row to avoid concurrent cancels
-      const [rows] = await conn.query('SELECT * FROM payments WHERE id = ? FOR UPDATE', [id]);
+      const rows = await tx.$queryRaw`
+        SELECT * FROM payments WHERE id = ${id} FOR UPDATE
+      `;
       const payment = rows[0];
       if (!payment) {
-        await conn.rollback();
-        conn.release();
         return null;
       }
       if (payment.status === 'cancelled') {
@@ -237,31 +198,28 @@ class PaymentModel {
 
       // 2. Revert the effect on the linked installment (row lock)
       if (payment.installment_id) {
-        const [instRows] = await conn.query('SELECT * FROM installments WHERE id = ? FOR UPDATE', [
-          payment.installment_id,
-        ]);
+        const instRows = await tx.$queryRaw`
+          SELECT * FROM installments WHERE id = ${payment.installment_id} FOR UPDATE
+        `;
         if (instRows[0]) {
-          const reverted = parseFloat(instRows[0].amount_paid) - parseFloat(payment.amount);
-          await this._syncInstallmentStatus(conn, instRows[0], reverted);
+          const reverted = Number(instRows[0].amount_paid) - Number(payment.amount);
+          await this._syncInstallmentStatus(tx, instRows[0], reverted);
         }
       }
 
       // 3. Mark the payment as cancelled
-      await conn.query(
-        `UPDATE payments
-         SET status = 'cancelled', cancelled_at = NOW(), cancelled_by = ?, cancellation_reason = ?
-         WHERE id = ?`,
-        [cancelledBy, reason, id],
-      );
+      await tx.payment.updateMany({
+        where: { id },
+        data: {
+          status: 'cancelled',
+          cancelled_at: new Date(),
+          cancelled_by: cancelledBy,
+          cancellation_reason: reason,
+        },
+      });
 
-      await conn.commit();
-      conn.release();
       return true;
-    } catch (error) {
-      await conn.rollback();
-      conn.release();
-      throw error;
-    }
+    });
   }
 }
 
