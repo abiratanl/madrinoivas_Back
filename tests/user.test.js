@@ -4,15 +4,15 @@ const UserModel = require('../src/models/UserModel');
 
 // MOCK OF THE dependencies
 jest.mock('../src/models/UserModel');
-jest.mock('../src/config/database', () => ({
-  query: jest.fn(),
-  end: jest.fn(),
+jest.mock('../src/config/prisma', () => ({
+  user: { updateMany: jest.fn() },
+  $disconnect: jest.fn(),
 }));
 
 jest.mock('../src/middlewares/authMiddleware', () => ({
   protect: (req, res, next) => {
     // O mock do admin logado deve ter storeId (null se for global)
-    req.user = { id: 'admin-id', role: 'admin', storeId: null }; 
+    req.user = { id: 'admin-id', role: 'admin', storeId: null };
     next();
   },
   restrictTo:
@@ -21,7 +21,7 @@ jest.mock('../src/middlewares/authMiddleware', () => ({
       next(),
 }));
 jest.mock('../src/services/emailService', () => ({
-  sendEmail: jest.fn().mockResolvedValue(true) // Simula envio com sucesso
+  sendEmail: jest.fn().mockResolvedValue(true), // Simula envio com sucesso
 }));
 
 describe('User API Endpoints (Unit Tests)', () => {
@@ -36,15 +36,15 @@ describe('User API Endpoints (Unit Tests)', () => {
       name: 'John Doe',
       email: 'john@example.com',
       password: 'password123',
-      store_id: 'store-123' 
+      store_id: 'store-123',
     };
 
     // 2. Configuração do Mock (Usa a variável definida acima)
-    UserModel.create.mockResolvedValue({ 
-      id: 'uuid-123', 
-      name: newUser.name, 
+    UserModel.create.mockResolvedValue({
+      id: 'uuid-123',
+      name: newUser.name,
       email: newUser.email,
-      store_id: newUser.store_id  // <--- ESSA LINHA É CRUCIAL PARA O TESTE PASSAR
+      store_id: newUser.store_id, // <--- ESSA LINHA É CRUCIAL PARA O TESTE PASSAR
     });
 
     UserModel.findByEmail.mockResolvedValue(null); // Garante que o email não existe
@@ -55,16 +55,11 @@ describe('User API Endpoints (Unit Tests)', () => {
     // 4. Validações
     expect(res.statusCode).toEqual(201);
     expect(res.body.status).toBe('success');
-    
-    // Regex ajustado para aceitar "email" ou "e-mail"
-    expect(res.body.message).toMatch(/e-?mail/i); 
 
-    // Verifica se o store_id está presente na resposta
-    const userResponse = res.body.data || res.body.user || res.body;
-    //expect(userResponse).toHaveProperty('store_id');
+    // Regex ajustado para aceitar "email" ou "e-mail"
+    expect(res.body.message).toMatch(/e-?mail/i);
   });
 
-  
   // ============================
 
   it('POST /api/users › should prevent duplicate emails', async () => {
@@ -72,7 +67,7 @@ describe('User API Endpoints (Unit Tests)', () => {
       name: 'Jane Doe',
       email: 'jane@example.com',
       password: '123',
-      store_id: null
+      store_id: null,
     };
 
     UserModel.findByEmail.mockResolvedValue(existingUser);

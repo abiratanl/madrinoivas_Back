@@ -12,7 +12,10 @@ jest.mock('../src/middlewares/authMiddleware', () => ({
     req.user = { id: 'user-2', role: 'attendant', storeId: 'store-B' };
     next();
   },
-  restrictTo: (...roles) => (req, res, next) => next(),
+  restrictTo:
+    (..._roles) =>
+    (req, res, next) =>
+      next(),
 }));
 
 describe('Product Transfer Flow (Logistics)', () => {
@@ -27,7 +30,7 @@ describe('Product Transfer Flow (Logistics)', () => {
       id: 'prod-1',
       store_id: 'store-A',
       status: 'available',
-      name: 'Terno Slim'
+      name: 'Terno Slim',
     });
 
     // 2. Mocks de Sucesso nas gravações
@@ -37,7 +40,7 @@ describe('Product Transfer Flow (Logistics)', () => {
     // 3. Atendente da Loja B pede o produto para a Loja B
     const res = await request(app).post('/api/transfers/request').send({
       product_id: 'prod-1',
-      to_store_id: 'store-B'
+      to_store_id: 'store-B',
     });
 
     expect(res.statusCode).toBe(201);
@@ -52,12 +55,12 @@ describe('Product Transfer Flow (Logistics)', () => {
     ProductModel.findById.mockResolvedValue({
       id: 'prod-2',
       store_id: 'store-B', // Já está na loja B
-      status: 'available'
+      status: 'available',
     });
 
     const res = await request(app).post('/api/transfers/request').send({
       product_id: 'prod-2',
-      to_store_id: 'store-B'
+      to_store_id: 'store-B',
     });
 
     expect(res.statusCode).toBe(400);
@@ -71,14 +74,14 @@ describe('Product Transfer Flow (Logistics)', () => {
       id: 'transf-1',
       product_id: 'prod-1',
       to_store_id: 'store-B', // Destino bate com o usuário logado (store-B)
-      status: 'active'
+      status: 'active',
     });
 
     ProductModel.update.mockResolvedValue(true);
     TransferModel.updateStatus.mockResolvedValue(true);
 
     const res = await request(app).post('/api/transfers/receive').send({
-      transfer_id: 'transf-1'
+      transfer_id: 'transf-1',
     });
 
     expect(res.statusCode).toBe(200);
@@ -88,10 +91,15 @@ describe('Product Transfer Flow (Logistics)', () => {
     // O produto deve mudar para store-B e ficar 'available'
     expect(ProductModel.update).toHaveBeenCalledWith('prod-1', {
       store_id: 'store-B',
-      status: 'available'
+      status: 'available',
     });
-    
+
     // A transferência deve ser finalizada
-    expect(TransferModel.updateStatus).toHaveBeenCalledWith('transf-1', 'completed', expect.any(Date), 'user-2');
+    expect(TransferModel.updateStatus).toHaveBeenCalledWith(
+      'transf-1',
+      'completed',
+      expect.any(Date),
+      'user-2',
+    );
   });
 });

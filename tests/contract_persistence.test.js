@@ -7,13 +7,12 @@ const StoreModel = require('../src/models/StoreModel');
 const UserModel = require('../src/models/UserModel');
 const PaymentModel = require('../src/models/PaymentModel');
 const ContractModel = require('../src/models/ContractModel');
-const db = require('../src/config/database');
+const prisma = require('../src/config/prisma');
 const uploadService = require('../src/services/uploadService');
 const contractService = require('../src/services/contractService');
 
-jest.mock('../src/config/database', () => ({
-  getConnection: jest.fn(),
-  query: jest.fn(),
+jest.mock('../src/config/prisma', () => ({
+  $transaction: jest.fn(),
 }));
 jest.mock('../src/models/RentalModel');
 jest.mock('../src/models/CustomerModel');
@@ -53,24 +52,15 @@ function mockRentalData() {
   PaymentModel.findByRentalId.mockResolvedValue([]);
 }
 
-function mockConnection() {
-  return {
-    beginTransaction: jest.fn().mockResolvedValue(),
-    commit: jest.fn().mockResolvedValue(),
-    rollback: jest.fn().mockResolvedValue(),
-    release: jest.fn(),
-    query: jest.fn(),
-  };
-}
-
 describe('Contract dual PDF persistence', () => {
-  let connection;
+  // Marker object standing in for the Prisma interactive transaction client
+  let tx;
 
   beforeEach(() => {
     jest.clearAllMocks();
     mockRentalData();
-    connection = mockConnection();
-    db.getConnection.mockResolvedValue(connection);
+    tx = { __prismaTx: true };
+    prisma.$transaction.mockImplementation((callback) => callback(tx));
     uploadService.uploadBuffer.mockImplementation(async (_buffer, key) => key);
     uploadService.extractKey.mockImplementation((value) => value);
     uploadService.getPublicUrl.mockImplementation((key) => `https://cdn.test/${key}`);
@@ -94,12 +84,9 @@ describe('Contract dual PDF persistence', () => {
     expect(ContractModel.generateContractNumber).toHaveBeenCalledWith({
       prefix: 'MADRI',
       year: new Date().getFullYear(),
-      connection,
+      connection: tx,
     });
-    expect(connection.beginTransaction).toHaveBeenCalled();
-    expect(connection.commit).toHaveBeenCalled();
-    expect(connection.rollback).not.toHaveBeenCalled();
-    expect(connection.release).toHaveBeenCalled();
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(uploadService.uploadBuffer).toHaveBeenCalledTimes(1);
     const [draftBuffer, key, contentType] = uploadService.uploadBuffer.mock.calls[0];
     expect(key).toBe(`contracts/rental-1/${result.contract.id}/draft.pdf`);
@@ -114,7 +101,7 @@ describe('Contract dual PDF persistence', () => {
         status: 'draft',
         documentHash: '0'.repeat(64),
       }),
-      connection,
+      tx,
     );
     expect(ContractModel.updateDraft).toHaveBeenCalledWith(
       result.contract.id,
@@ -123,16 +110,14 @@ describe('Contract dual PDF persistence', () => {
         draftPdfPath: key,
         status: 'pending_signature',
       },
-      connection,
+      tx,
     );
   });
 
   it('retries with a new number when a concurrent insert hits the unique index', async () => {
-    const duplicateError = Object.assign(new Error('Duplicate entry'), {
-      code: 'ER_DUP_ENTRY',
+    const duplicateError = Object.assign(new Error('Unique constraint failed'), {
+      code: 'P2002',
     });
-    const secondConnection = mockConnection();
-    db.getConnection.mockResolvedValueOnce(connection).mockResolvedValueOnce(secondConnection);
     ContractModel.generateContractNumber
       .mockResolvedValueOnce('MADRI-2026-0001')
       .mockResolvedValueOnce('MADRI-2026-0002');
@@ -147,10 +132,7 @@ describe('Contract dual PDF persistence', () => {
 
     const result = await contractService.generateContractDraft('rental-1', 'user-1');
 
-    expect(connection.rollback).toHaveBeenCalled();
-    expect(connection.release).toHaveBeenCalled();
-    expect(secondConnection.commit).toHaveBeenCalled();
-    expect(secondConnection.release).toHaveBeenCalled();
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
     expect(result.contract.contract_number).toBe('MADRI-2026-0002');
     expect(ContractModel.generateContractNumber).toHaveBeenCalledTimes(2);
   });

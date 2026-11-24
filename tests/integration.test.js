@@ -1,6 +1,6 @@
 require('dotenv').config();
 const request = require('supertest');
-const db = require('../src/config/database');
+const prisma = require('../src/config/prisma');
 const app = require('../src/app');
 const { v4: uuidv4 } = require('uuid');
 
@@ -16,17 +16,24 @@ describe('INTEGRATION TESTS: User API', () => {
 
   beforeAll(async () => {
     // 1. Clear and create Admin
-    await db.query('DELETE FROM users');
+    await prisma.user.deleteMany({ where: { email: adminUser.email } });
 
     const bcrypt = require('bcryptjs');
     const hash = await bcrypt.hash(adminUser.password, 10);
     const adminId = uuidv4();
 
     // Insert Admin (no password change required to facilitate testing))
-    await db.query(
-      'INSERT INTO users (id, name, email, password, role, is_active, must_change_password) VALUES (?, ?, ?, ?, ?, true, false)',
-      [adminId, 'Admin Test', adminUser.email, hash, adminUser.role],
-    );
+    await prisma.user.create({
+      data: {
+        id: adminId,
+        name: 'Admin Test',
+        email: adminUser.email,
+        password: hash,
+        role: adminUser.role,
+        is_active: true,
+        must_change_password: false,
+      },
+    });
 
     // 2. Login to get the Token
     const res = await request(app).post('/api/auth/login').send(adminUser);
@@ -34,8 +41,11 @@ describe('INTEGRATION TESTS: User API', () => {
   });
 
   afterAll(async () => {
-    await db.query('DELETE FROM users');
-    // await db.end(); // Let Jest handle the closing.
+    await prisma.user.deleteMany({
+      where: { email: { in: [adminUser.email] } },
+    });
+    await prisma.user.deleteMany({ where: { email: { contains: 'integration.' } } });
+    await prisma.$disconnect();
   });
 
   it('Should ACTUALLY insert a user into the database (Auto-generated password)', async () => {
@@ -57,8 +67,8 @@ describe('INTEGRATION TESTS: User API', () => {
     expect(res.body.message).toMatch(/e-?mail/i);
 
     // Check the database
-    const [rows] = await db.query('SELECT * FROM users WHERE email = ?', [newUser.email]);
+    const rows = await prisma.user.findMany({ where: { email: newUser.email } });
     expect(rows).toHaveLength(1);
-    expect(rows[0].must_change_password).toBeTruthy(); // Must be 1 (true)
+    expect(rows[0].must_change_password).toBeTruthy();
   });
 });
