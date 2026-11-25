@@ -1,9 +1,9 @@
 <a id="summary"></a>
 <br>
 
-# Madri Noivas - Backend (Node.js + PostgreSQL + Prisma + Docker) #
+# Madri Noivas - Backend (Node.js + TypeScript + PostgreSQL + Prisma + Docker) #
 
-A robust, production-ready backend application for the Madri Noivas clothing rental platform. Built with Node.js, PostgreSQL and Prisma ORM, it features a fully Dockerized environment, JWT authentication, **Swagger documentation**, **Automated Testing**, Role-Based Access Control (RBAC), **Rate Limiting**, and a secure invite-only registration flow.
+A robust, production-ready backend application for the Madri Noivas clothing rental platform. Built with Node.js, **TypeScript**, PostgreSQL and Prisma ORM, it features a fully Dockerized environment, JWT authentication, **Swagger documentation**, **Automated Testing**, Role-Based Access Control (RBAC), **Rate Limiting**, and a secure invite-only registration flow.
 <br>
 
 ## 📋 Summary ##
@@ -40,13 +40,14 @@ A robust, production-ready backend application for the Madri Noivas clothing ren
 ## 🛠️ Tech Stack &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; [⬆️](#summary) ##
 
 - **Runtime:** Node.js
+- **Language:** TypeScript (strict mode, compiled to `dist/` via `tsc`)
 - **Framework:** Express.js
 - **Database:** PostgreSQL 16 (Neon in production)
 - **ORM:** Prisma (`@prisma/client` with migrations in `prisma/migrations`)
 - **Infrastructure:** Hostinger VPS (Ubuntu), Nginx Reverse Proxy, Cloudflare (DNS)
-- **Testing**: Jest, Supertest, Cross-Env
+- **Testing**: Jest, Supertest, Cross-Env (TypeScript sources transformed via `ts-jest`)
 - **Documentation**: Swagger UI, YAML
-- **Dev Tools:** Nodemon (configured for Docker hot-reloading)
+- **Dev Tools:** tsx (TypeScript watch mode), Nodemon (configured for Docker hot-reloading)
 
 ---
 <br><a id="getting-started"></a><br>
@@ -92,12 +93,25 @@ docker compose up --build
 
 The server will start at: `http://localhost:3000`
 
+### 4. TypeScript Workflow (local development) ###
+
+The entire codebase under `src/` is written in TypeScript. The most common commands are:
+
+```bash
+npm run dev        # starts the API with tsx watch (hot-reload, no build step)
+npm run typecheck  # type-checks the project without emitting files (tsc --noEmit)
+npm run build      # compiles TypeScript to dist/ (tsc)
+npm start          # runs the compiled build (node dist/server.js)
+```
+
+Note: `npm run dev` runs the `.ts` sources directly via `tsx`, while `npm start` always runs the compiled output in `dist/` — remember to run `npm run build` first when starting outside Docker.
+
 ---
 <br><a id="api-documentation"></a><br>
 
 ## 📚 API Documentation &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; [⬆️](#summary) ##
 
-The API is fully documented using Swagger (OpenAPI 3.0). The definitions are maintained in `src/docs/swagger.js`.
+The API is fully documented using Swagger (OpenAPI 3.0). The definitions are maintained in `src/docs/swagger.ts`.
 
 Once the server is running, access the interactive documentation at:
 
@@ -122,7 +136,7 @@ npm install
 # Run the test command:
 npm test
 ```
-Note: The `npm test` command is configured to run tests sequentially (`--runInBand`) to avoid database race conditions.
+Note: The `npm test` command is configured to run tests sequentially (`--runInBand`) to avoid database race conditions. The test files require the TypeScript sources in `src/` directly — Jest transforms them on the fly using `ts-jest` (and `babel-jest` for the `.js` test files).
 
 ---
 
@@ -150,16 +164,17 @@ The seed creates the following users (password hashes represent `123456`):
 
 ```plaintext
 src/
-├── config/         # Prisma client (prisma.js), multer config
+├── config/         # Prisma client (prisma.ts), multer config
 ├── controllers/    # Request handlers (Auth, User, Rental, ...)
 ├── middlewares/    # Auth (JWT), Rate Limit, and RBAC logic
 ├── models/         # Data access layer (Prisma queries)
 ├── routes/         # API Route definitions
 ├── services/       # Email, upload and contract services
-├── docs/           # swagger.js (OpenAPI 3.0 definitions)
+├── types/          # Shared TypeScript types/interfaces
+├── docs/           # swagger.ts (OpenAPI 3.0 definitions)
 ├── utils/          # Helper scripts (env validation)
-├── app.js          # Express app setup
-└── server.js       # Entry point
+├── app.ts          # Express app setup
+└── server.ts       # Entry point
 prisma/
 ├── schema.prisma   # Data model definition
 └── migrations/     # Versioned SQL migrations (Prisma Migrate)
