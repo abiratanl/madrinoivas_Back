@@ -1,10 +1,14 @@
-const prisma = require('../config/prisma');
+import type { Prisma, RentalDeliveryType, RentalStatus } from '@prisma/client';
+
+import prisma from '../config/prisma';
+
+type DateInput = Date | string;
 
 // The old MySQL DATETIME columns stored the local wall-clock time the attendant
 // picked (a naive 'YYYY-MM-DD HH:mm:ss'). PostgreSQL `timestamp` columns fed by
 // Prisma receive UTC instants, so we rebuild the picked wall-clock as a UTC date
 // to store the exact same value and avoid timezone shifts.
-const toStoredDateTime = (value) => {
+const toStoredDateTime = (value: DateInput): Date => {
   const d = new Date(value);
   return new Date(
     Date.UTC(
@@ -19,18 +23,77 @@ const toStoredDateTime = (value) => {
 };
 
 // Reproduces DATE_FORMAT(fitting_date, '%Y-%m-%dT%H:%i') from the MySQL queries
-const formatFittingDate = (value) => {
+const formatFittingDate = (value: DateInput | null | undefined): string | null => {
   if (!value) return null;
   const d = new Date(value);
-  const pad = (n) => String(n).padStart(2, '0');
+  const pad = (n: number): string => String(n).padStart(2, '0');
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 };
+
+interface RentalItemInput {
+  product_id: string;
+  unit_price: number | string;
+  quantity?: number;
+}
+
+interface InstallmentsConfig {
+  count?: number;
+  first_due_date?: DateInput;
+}
+
+interface RentalCreateInput {
+  store_id: string;
+  customer_id: string;
+  user_id: string;
+  start_date: DateInput;
+  fitting_date?: DateInput | null;
+  end_date_scheduled: DateInput;
+  delivery_address_id?: string | null;
+  delivery_type?: string;
+  laundry_days_needed?: number;
+  items: RentalItemInput[];
+  installments_config?: InstallmentsConfig | null;
+  notes?: string | null;
+  discount?: number;
+  status?: string;
+  penalty_fee?: number;
+}
+
+interface RentalUpdateInput {
+  discount?: number;
+  notes?: string | null;
+  end_date_scheduled?: DateInput;
+  items?: RentalItemInput[];
+  status?: string;
+  penalty_fee?: number;
+  start_date?: DateInput;
+  fitting_date?: DateInput | null;
+}
+
+interface RentalFilters {
+  store_id?: string;
+  status?: string;
+}
+
+interface RentalLockRow {
+  id: string;
+  status: string;
+  start_date?: Date;
+  end_date_scheduled?: Date;
+  total_amount?: Prisma.Decimal | number | string;
+  discount?: Prisma.Decimal | number | string | null;
+  penalty_fee?: Prisma.Decimal | number | string | null;
+}
+
+interface TotalRow {
+  total: Prisma.Decimal | number | string;
+}
 
 class RentalModel {
   /**
    * Find a rental with all details (items, customer, installments and payments)
    */
-  static async findById(id) {
+  static async findById(id: string) {
     // 1. Rental + Customer + Store
     const rental = await prisma.rental.findUnique({
       where: { id },
@@ -90,7 +153,7 @@ class RentalModel {
   /**
    * RENTAL CREATION WITH TRANSACTION (All or Nothing)
    */
-  static async createTransaction(data) {
+  static async createTransaction(data: RentalCreateInput) {
     return prisma.$transaction(async (tx) => {
       const {
         store_id,
@@ -112,7 +175,7 @@ class RentalModel {
 
       // 1. Calculate totals
       let totalAmount = 0;
-      items.forEach((item) => (totalAmount += parseFloat(item.unit_price) * (item.quantity || 1)));
+      items.forEach((item) => (totalAmount += parseFloat(String(item.unit_price)) * (item.quantity || 1)));
 
       const finalAmount = totalAmount - (discount || 0) + (penalty_fee || 0);
 
@@ -123,12 +186,12 @@ class RentalModel {
           customer_id,
           user_id,
           delivery_address_id: delivery_address_id || null,
-          delivery_type: delivery_type || 'pickup_store',
+          delivery_type: (delivery_type || 'pickup_store') as RentalDeliveryType,
           laundry_days_needed: laundry_days_needed || 2,
           start_date: toStoredDateTime(start_date),
           fitting_date: fitting_date ? toStoredDateTime(fitting_date) : null,
           end_date_scheduled: toStoredDateTime(end_date_scheduled),
-          status: status || 'reserved',
+          status: (status || 'reserved') as RentalStatus,
           total_amount: finalAmount,
           discount: discount || 0,
           notes,
@@ -227,10 +290,10 @@ class RentalModel {
   }
 
   // Simple listing
-  static async findAll(filters = {}) {
-    const where = {};
+  static async findAll(filters: RentalFilters = {}) {
+    const where: Prisma.RentalWhereInput = {};
     if (filters.store_id) where.store_id = filters.store_id;
-    if (filters.status) where.status = filters.status;
+    if (filters.status) where.status = filters.status as RentalStatus;
 
     const rows = await prisma.rental.findMany({
       select: {
@@ -260,7 +323,7 @@ class RentalModel {
   /**
    * CONFIRM PICKUP (the customer took the outfit)
    */
-  static async pickUp(id) {
+  static async pickUp(id: string): Promise<boolean> {
     return prisma.$transaction(async (tx) => {
       // 1. Update rental status
       const result = await tx.rental.updateMany({
@@ -288,7 +351,7 @@ class RentalModel {
   /**
    * EDIT RENTAL (change items, dates or discounts before pickup)
    */
-  static async updateRental(id, data) {
+  static async updateRental(id: string, data: RentalUpdateInput): Promise<boolean> {
     return prisma.$transaction(async (tx) => {
       const { discount, notes, end_date_scheduled, items, status, penalty_fee, start_date } = data;
       // fitting_date uses `'fitting_date' in data` so that undefined = keep current
@@ -297,12 +360,12 @@ class RentalModel {
       // 1. Validate whether the rental can be edited. Finished/cancelled: never.
       // Picked up/late: only financial fields (penalty, discount, notes) —
       // items, dates and status stay locked so stock is not affected.
-      const rentalRows = await tx.$queryRaw`
+      const rentalRows = await tx.$queryRaw<RentalLockRow[]>`
         SELECT id, status, start_date, end_date_scheduled, total_amount, discount, penalty_fee
           FROM rentals WHERE id = ${id} FOR UPDATE
       `;
       if (rentalRows.length === 0) throw new Error('Aluguel não encontrado');
-      const rental = rentalRows[0];
+      const rental = rentalRows[0] as RentalLockRow;
       if (['returned', 'cancelled'].includes(rental.status)) {
         throw new Error('Não é possível editar um aluguel finalizado ou cancelado');
       }
@@ -320,10 +383,12 @@ class RentalModel {
       }
 
       const newStatus = status || rental.status;
-      const checkStartDate = start_date ? toStoredDateTime(start_date) : rental.start_date;
+      const checkStartDate = start_date
+        ? toStoredDateTime(start_date)
+        : (rental.start_date as Date);
       const checkEndDate = end_date_scheduled
         ? toStoredDateTime(end_date_scheduled)
-        : rental.end_date_scheduled;
+        : (rental.end_date_scheduled as Date);
 
       // 2. If new items were sent, replace the old ones
       if (items && items.length > 0) {
@@ -431,19 +496,19 @@ class RentalModel {
       }
 
       // 4. Recalculate total based on CURRENT items in the database (safety against tampering)
-      const sumResult = await tx.$queryRaw`
+      const sumResult = await tx.$queryRaw<TotalRow[]>`
         SELECT COALESCE(SUM(unit_price * quantity), 0) AS total FROM rental_items WHERE rental_id = ${id}
       `;
-      const totalAmount = Number(sumResult[0].total);
+      const totalAmount = Number((sumResult[0] as TotalRow).total);
       const finalAmount = totalAmount - (discount || 0) + (penalty_fee || 0);
 
       // 4. Update rental
-      const rentalUpdate = {
+      const rentalUpdate: Prisma.RentalUpdateInput = {
         discount: discount || 0,
         notes: notes || null,
         total_amount: finalAmount,
         penalty_fee: penalty_fee || 0,
-        status: status || rental.status,
+        status: (status || rental.status) as RentalStatus,
       };
       if (end_date_scheduled) {
         rentalUpdate.end_date_scheduled = toStoredDateTime(end_date_scheduled);
@@ -477,11 +542,12 @@ class RentalModel {
         where: { rental_id: id, type: 'penalty', status: { not: 'cancelled' } },
         select: { id: true },
       });
+      const existingPenaltyId = existingPenalty[0]?.id;
       if ((penalty_fee || 0) > 0) {
-        if (existingPenalty.length > 0) {
+        if (existingPenaltyId) {
           await tx.installment.update({
-            where: { id: existingPenalty[0].id },
-            data: { value: penalty_fee },
+            where: { id: existingPenaltyId },
+            data: { value: penalty_fee as number },
           });
         } else {
           await tx.installment.create({
@@ -489,16 +555,16 @@ class RentalModel {
               rental_id: id,
               number: 999,
               total_installments: 999,
-              value: penalty_fee,
+              value: penalty_fee as number,
               due_date: new Date(),
               status: 'pending',
               type: 'penalty',
             },
           });
         }
-      } else if (existingPenalty.length > 0) {
+      } else if (existingPenaltyId) {
         await tx.installment.update({
-          where: { id: existingPenalty[0].id },
+          where: { id: existingPenaltyId },
           data: { status: 'cancelled' },
         });
       }
@@ -510,15 +576,15 @@ class RentalModel {
   /**
    * EXTEND RENTAL (customer kept the items for more days)
    */
-  static async extendRental(id, newEndDate, extraAmount = 0) {
+  static async extendRental(id: string, newEndDate: DateInput, extraAmount = 0): Promise<boolean> {
     return prisma.$transaction(async (tx) => {
       // 1. Lock the rental and validate state (cannot extend returned/cancelled/budget/reserved)
-      const rentalRows = await tx.$queryRaw`
+      const rentalRows = await tx.$queryRaw<RentalLockRow[]>`
         SELECT id, status, start_date, end_date_scheduled, total_amount
           FROM rentals WHERE id = ${id} FOR UPDATE
       `;
       if (rentalRows.length === 0) throw new Error('Aluguel não encontrado');
-      const rental = rentalRows[0];
+      const rental = rentalRows[0] as RentalLockRow;
 
       const invalidStatuses = ['returned', 'cancelled', 'budget', 'reserved'];
       if (invalidStatuses.includes(rental.status)) {
@@ -526,7 +592,7 @@ class RentalModel {
       }
 
       // 2. Validate the new date is after the current one
-      const currentEnd = new Date(rental.end_date_scheduled);
+      const currentEnd = new Date(rental.end_date_scheduled as Date);
       const newEnd = new Date(newEndDate);
       if (newEnd <= currentEnd) {
         throw new Error('Nova data de devolução deve ser posterior à data atual');
@@ -562,28 +628,37 @@ class RentalModel {
   /**
    * RETURN (uses end_date_real and accepts a penalty fee)
    */
-  static async returnRental(id, penaltyFee = 0, makeAvailable = false) {
+  static async returnRental(
+    id: string,
+    penaltyFee = 0,
+    makeAvailable = false,
+  ): Promise<{ penaltyFee: number }> {
     return prisma.$transaction(async (tx) => {
       // 1. Lock the rental and validate state (protects against double-return)
-      const rentalRows = await tx.$queryRaw`
+      const rentalRows = await tx.$queryRaw<RentalLockRow[]>`
         SELECT id, status, start_date, end_date_scheduled, total_amount, discount, penalty_fee
           FROM rentals WHERE id = ${id} AND status NOT IN ('returned', 'cancelled') FOR UPDATE
       `;
       if (rentalRows.length === 0) {
         throw new Error('Aluguel não encontrado ou já finalizado/cancelado');
       }
-      const rental = rentalRows[0];
+      const rental = rentalRows[0] as RentalLockRow;
 
       // 2. Calculate automatic late penalty (when no value comes from the frontend)
       let finalPenaltyFee = penaltyFee;
       if (penaltyFee === 0) {
-        const scheduledEnd = new Date(rental.end_date_scheduled);
+        const scheduledEnd = new Date(rental.end_date_scheduled as Date);
         const now = new Date();
         if (now > scheduledEnd) {
-          const daysLate = Math.ceil((now - scheduledEnd) / (1000 * 60 * 60 * 24));
+          const daysLate = Math.ceil(
+            (now.getTime() - scheduledEnd.getTime()) / (1000 * 60 * 60 * 24),
+          );
           const rentalDays = Math.max(
             1,
-            Math.ceil((scheduledEnd - new Date(rental.start_date)) / (1000 * 60 * 60 * 24)),
+            Math.ceil(
+              (scheduledEnd.getTime() - new Date(rental.start_date as Date).getTime()) /
+                (1000 * 60 * 60 * 24),
+            ),
           );
           const dailyRate = Number(rental.total_amount) / rentalDays;
           // Business rule: 10% of the daily rate per late day
@@ -607,11 +682,11 @@ class RentalModel {
       // 4. Finish the rental with the real date and calculated penalty.
       // total_amount follows the system convention: items - discount + penalty,
       // so the penalty becomes part of the outstanding balance.
-      const sumResult = await tx.$queryRaw`
+      const sumResult = await tx.$queryRaw<TotalRow[]>`
         SELECT COALESCE(SUM(unit_price * quantity), 0) AS total FROM rental_items WHERE rental_id = ${id}
       `;
       const finalTotal =
-        Number(sumResult[0].total) - Number(rental.discount || 0) + finalPenaltyFee;
+        Number((sumResult[0] as TotalRow).total) - Number(rental.discount || 0) + finalPenaltyFee;
       await tx.rental.update({
         where: { id },
         data: {
@@ -629,10 +704,11 @@ class RentalModel {
         where: { rental_id: id, type: 'penalty', status: { not: 'cancelled' } },
         select: { id: true },
       });
+      const existingPenaltyId = existingPenalty[0]?.id;
       if (finalPenaltyFee > 0) {
-        if (existingPenalty.length > 0) {
+        if (existingPenaltyId) {
           await tx.installment.update({
-            where: { id: existingPenalty[0].id },
+            where: { id: existingPenaltyId },
             data: { value: finalPenaltyFee },
           });
         } else {
@@ -641,17 +717,17 @@ class RentalModel {
               rental_id: id,
               number: 999,
               total_installments: 999,
-              value: finalPenaltyFee,
+              value: finalPenaltyFee as number,
               due_date: new Date(),
               status: 'pending',
               type: 'penalty',
             },
           });
         }
-      } else if (existingPenalty.length > 0) {
+      } else if (existingPenaltyId) {
         // Penalty removed on a re-return: cancel the leftover penalty installment
         await tx.installment.update({
-          where: { id: existingPenalty[0].id },
+          where: { id: existingPenaltyId },
           data: { status: 'cancelled' },
         });
       }
@@ -663,7 +739,7 @@ class RentalModel {
   /**
    * Cancel a reservation and release the products immediately
    */
-  static async cancelRental(id) {
+  static async cancelRental(id: string): Promise<boolean> {
     return prisma.$transaction(async (tx) => {
       // 1. Fetch items
       const items = await tx.rentalItem.findMany({
@@ -689,16 +765,16 @@ class RentalModel {
   /**
    * HARD DELETE - Physical removal (admin/owner only, status must be cancelled)
    */
-  static async deleteRental(id) {
+  static async deleteRental(id: string): Promise<boolean> {
     return prisma.$transaction(async (tx) => {
       // 1. Check existence and status
-      const rentalRows = await tx.$queryRaw`
+      const rentalRows = await tx.$queryRaw<RentalLockRow[]>`
         SELECT id, status FROM rentals WHERE id = ${id} FOR UPDATE
       `;
       if (rentalRows.length === 0) {
         throw new Error('Aluguel não encontrado');
       }
-      const rental = rentalRows[0];
+      const rental = rentalRows[0] as RentalLockRow;
       if (rental.status !== 'cancelled') {
         throw new Error('Apenas itens cancelados podem ser excluídos permanentemente');
       }
@@ -717,4 +793,4 @@ class RentalModel {
   }
 }
 
-module.exports = RentalModel;
+export = RentalModel;

@@ -1,10 +1,41 @@
-const prisma = require('../config/prisma');
+import type { Installment, InstallmentStatus, PaymentMethod, PaymentType, Prisma } from '@prisma/client';
+
+import prisma from '../config/prisma';
+
+type TxClient = Prisma.TransactionClient;
+
+type MoneyLike = number | string | Prisma.Decimal;
+
+interface PaymentInput {
+  rental_id: string;
+  installment_id?: string | null;
+  user_id: string;
+  amount: MoneyLike;
+  payment_method: string;
+  type?: string;
+  notes?: string | null;
+}
+
+interface PaymentUpdateInput {
+  amount?: MoneyLike;
+  type?: string;
+  payment_method?: string;
+  installment_id?: string | null;
+  notes?: string | null;
+}
+
+interface PaymentRow {
+  id: string;
+  amount: MoneyLike;
+  installment_id?: string | null;
+  [key: string]: unknown;
+}
 
 class PaymentModel {
   /**
    * Registers a payment and updates the linked installment (if any)
    */
-  static async create(data) {
+  static async create(data: PaymentInput) {
     return prisma.$transaction(async (tx) => {
       const { rental_id, installment_id, user_id, amount, payment_method, type, notes } = data;
 
@@ -15,8 +46,8 @@ class PaymentModel {
           installment_id: installment_id || null,
           user_id,
           amount,
-          type: type || 'spontaneous',
-          payment_method,
+          type: (type || 'spontaneous') as PaymentType,
+          payment_method: payment_method as PaymentMethod,
           notes: notes || null,
         },
       });
@@ -24,7 +55,7 @@ class PaymentModel {
       // 2. Update the linked Installment (if any)
       if (installment_id) {
         // Fetch current installment info with a row lock to avoid race conditions
-        const rows = await tx.$queryRaw`
+        const rows = await tx.$queryRaw<Installment[]>`
           SELECT * FROM installments WHERE id = ${installment_id} FOR UPDATE
         `;
         const installment = rows[0];
@@ -56,7 +87,7 @@ class PaymentModel {
   /**
    * Sum of confirmed payments already registered for a rental
    */
-  static async getTotalPaidByRentalId(rentalId) {
+  static async getTotalPaidByRentalId(rentalId: string): Promise<number> {
     const result = await prisma.payment.aggregate({
       _sum: { amount: true },
       where: { rental_id: rentalId, status: { not: 'cancelled' } },
@@ -67,14 +98,14 @@ class PaymentModel {
   /**
    * Find a single installment by id (used to validate payment linkage)
    */
-  static async findInstallmentById(id) {
+  static async findInstallmentById(id: string): Promise<Installment | null> {
     return prisma.installment.findUnique({ where: { id } });
   }
 
   /**
    * Lists payments of a specific rental
    */
-  static async findByRentalId(rentalId) {
+  static async findByRentalId(rentalId: string) {
     const rows = await prisma.payment.findMany({
       where: { rental_id: rentalId },
       include: {
@@ -94,7 +125,7 @@ class PaymentModel {
   /**
    * Find a single payment by id (with the name of the user who registered it)
    */
-  static async findById(id) {
+  static async findById(id: string) {
     const row = await prisma.payment.findUnique({
       where: { id },
       include: { user: { select: { name: true } } },
@@ -109,19 +140,23 @@ class PaymentModel {
    * Recomputes an installment status after its amount_paid changes.
    * paid_at is stamped only on the transition to 'paid'.
    */
-  static async _syncInstallmentStatus(tx, installment, newAmountPaid) {
+  static async _syncInstallmentStatus(
+    tx: TxClient,
+    installment: Installment,
+    newAmountPaid: number,
+  ): Promise<void> {
     const totalValue = Number(installment.value);
 
-    let newStatus;
-    let paidAt = null;
+    let newStatus: InstallmentStatus;
+    let paidAt: Date | null = null;
     if (newAmountPaid <= 0) {
-      newStatus = 'pending';
+      newStatus = 'pending' as InstallmentStatus;
     } else if (newAmountPaid >= totalValue - 0.01) {
-      newStatus = 'paid';
+      newStatus = 'paid' as InstallmentStatus;
       // Keep the original paid_at when already paid; stamp only on transition
       paidAt = installment.status === 'paid' ? installment.paid_at : new Date();
     } else {
-      newStatus = 'partially_paid';
+      newStatus = 'partially_paid' as InstallmentStatus;
     }
 
     await tx.installment.update({
@@ -134,7 +169,7 @@ class PaymentModel {
    * Updates a payment, reverting its effect on the previously linked
    * installment and applying the new amount/link.
    */
-  static async update(id, data, oldPayment) {
+  static async update(id: string, data: PaymentUpdateInput, oldPayment: PaymentRow) {
     return prisma.$transaction(async (tx) => {
       const newAmount = data.amount !== undefined ? data.amount : Number(oldPayment.amount);
       const newInstallmentId =
@@ -142,7 +177,7 @@ class PaymentModel {
 
       // 1. Revert the effect on the old installment (row lock)
       if (oldPayment.installment_id) {
-        const rows = await tx.$queryRaw`
+        const rows = await tx.$queryRaw<Installment[]>`
           SELECT * FROM installments WHERE id = ${oldPayment.installment_id} FOR UPDATE
         `;
         if (rows[0]) {
@@ -153,20 +188,20 @@ class PaymentModel {
 
       // 2. Apply the effect on the new installment (row lock)
       if (newInstallmentId) {
-        const rows = await tx.$queryRaw`
+        const rows = await tx.$queryRaw<Installment[]>`
           SELECT * FROM installments WHERE id = ${newInstallmentId} FOR UPDATE
         `;
         if (rows[0]) {
-          const applied = Number(rows[0].amount_paid) + newAmount;
+          const applied = Number(rows[0].amount_paid) + Number(newAmount);
           await this._syncInstallmentStatus(tx, rows[0], applied);
         }
       }
 
       // 3. Update only the provided payment fields
-      const fields = {};
+      const fields: Prisma.PaymentUncheckedUpdateManyInput = {};
       if (data.amount !== undefined) fields.amount = data.amount;
-      if (data.type !== undefined) fields.type = data.type;
-      if (data.payment_method !== undefined) fields.payment_method = data.payment_method;
+      if (data.type !== undefined) fields.type = data.type as PaymentType;
+      if (data.payment_method !== undefined) fields.payment_method = data.payment_method as PaymentMethod;
       if (data.installment_id !== undefined) fields.installment_id = data.installment_id;
       if (data.notes !== undefined) fields.notes = data.notes;
 
@@ -182,10 +217,14 @@ class PaymentModel {
    * Soft-cancels a payment and reverts its effect on the linked installment.
    * Throws an Error('PAYMENT_ALREADY_CANCELLED') when already cancelled.
    */
-  static async cancel(id, cancelledBy, reason) {
+  static async cancel(
+    id: string,
+    cancelledBy: string,
+    reason: string | null,
+  ): Promise<boolean | null> {
     return prisma.$transaction(async (tx) => {
       // 1. Lock the payment row to avoid concurrent cancels
-      const rows = await tx.$queryRaw`
+      const rows = await tx.$queryRaw<PaymentRow[]>`
         SELECT * FROM payments WHERE id = ${id} FOR UPDATE
       `;
       const payment = rows[0];
@@ -198,7 +237,7 @@ class PaymentModel {
 
       // 2. Revert the effect on the linked installment (row lock)
       if (payment.installment_id) {
-        const instRows = await tx.$queryRaw`
+        const instRows = await tx.$queryRaw<Installment[]>`
           SELECT * FROM installments WHERE id = ${payment.installment_id} FOR UPDATE
         `;
         if (instRows[0]) {
@@ -223,4 +262,4 @@ class PaymentModel {
   }
 }
 
-module.exports = PaymentModel;
+export = PaymentModel;

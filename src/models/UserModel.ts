@@ -1,4 +1,6 @@
-const prisma = require('../config/prisma');
+import type { Prisma, UserRole } from '@prisma/client';
+
+import prisma from '../config/prisma';
 
 const PUBLIC_USER_SELECT = {
   id: true,
@@ -8,29 +10,44 @@ const PUBLIC_USER_SELECT = {
   role: true,
   is_active: true,
   created_at: true,
-};
+} satisfies Prisma.UserSelect;
+
+interface UserInput {
+  name: string;
+  email: string;
+  password: string;
+  role?: string;
+  store_id?: string | null;
+  is_active?: boolean | number;
+  must_change_password?: boolean | number;
+}
+
+interface UserUpdateInput {
+  name?: string;
+  role?: string;
+  store_id?: string | null;
+  is_active?: boolean | number;
+}
 
 class UserModel {
   /**
    * Find a user by their Email.
    */
-  static async findByEmail(email) {
+  static async findByEmail(email: string) {
     return prisma.user.findUnique({ where: { email } });
   }
 
   /**
    * Find a user by their UUID.
    */
-  static async findById(id) {
+  static async findById(id: string) {
     return prisma.user.findUnique({ where: { id }, select: PUBLIC_USER_SELECT });
   }
 
   /**
    * Creates a new user.
-   * @param {Object} userData - Contains name, email, password (hashed), role, store_id.
-   * @returns {Promise<Object>} The created user object.
    */
-  static async create(userData) {
+  static async create(userData: UserInput) {
     const { name, email, password, role, store_id } = userData;
 
     const isActive = userData.is_active !== undefined ? Boolean(userData.is_active) : true;
@@ -46,7 +63,7 @@ class UserModel {
         name,
         email,
         password,
-        role: role || 'attendant',
+        role: (role || 'attendant') as UserRole,
         is_active: isActive,
         must_change_password: mustChangePassword,
       },
@@ -66,11 +83,11 @@ class UserModel {
   /**
    * Update user details.
    */
-  static async update(id, data) {
-    const fields = {};
+  static async update(id: string, data: UserUpdateInput): Promise<boolean> {
+    const fields: Prisma.UserUncheckedUpdateManyInput = {};
 
     if (data.name) fields.name = data.name;
-    if (data.role) fields.role = data.role;
+    if (data.role) fields.role = data.role as UserRole;
     // Allows you to explicitly pass null to remove from the store.
     if (data.store_id !== undefined) fields.store_id = data.store_id;
     if (data.is_active !== undefined) fields.is_active = Boolean(data.is_active);
@@ -84,7 +101,7 @@ class UserModel {
   /**
    * Soft Delete a user.
    */
-  static async softDelete(id) {
+  static async softDelete(id: string): Promise<boolean> {
     const result = await prisma.user.updateMany({
       where: { id },
       data: { deleted_at: new Date(), is_active: false },
@@ -103,7 +120,7 @@ class UserModel {
   }
 
   // Find a user by the hashed reset token and check expiration
-  static async findByResetToken(hashedToken) {
+  static async findByResetToken(hashedToken: string) {
     return prisma.user.findFirst({
       where: {
         password_reset_token: hashedToken,
@@ -113,7 +130,7 @@ class UserModel {
   }
 
   // Update password and clear the reset token
-  static async updatePasswordAfterReset(userId, newPasswordHash) {
+  static async updatePasswordAfterReset(userId: string, newPasswordHash: string): Promise<void> {
     await prisma.user.updateMany({
       where: { id: userId },
       data: {
@@ -126,4 +143,4 @@ class UserModel {
   }
 }
 
-module.exports = UserModel;
+export = UserModel;

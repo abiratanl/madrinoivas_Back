@@ -1,9 +1,52 @@
-const prisma = require('../config/prisma');
+import type { Contract, ContractStatus, Prisma } from '@prisma/client';
 
-const DELIVERY_STATUS_COLUMNS = {
+import prisma from '../config/prisma';
+
+type TxClient = Prisma.TransactionClient;
+
+const DELIVERY_STATUS_COLUMNS: Record<string, 'whatsapp_delivery_status' | 'email_delivery_status'> = {
   whatsapp: 'whatsapp_delivery_status',
   email: 'email_delivery_status',
 };
+
+type ContractDeliveryChannel = 'whatsapp' | 'email';
+
+interface ContractCreateInput {
+  id?: string;
+  rentalId: string;
+  customerId: string;
+  contractNumber?: string | null;
+  lesseeSignature?: string | null;
+  issuedAt: Date;
+  createdBy?: string | null;
+  status?: string;
+  documentHash?: string | null;
+  signedAt?: Date | null;
+  signerIp?: string | null;
+  deviceUserAgent?: string | null;
+  draftPdfPath?: string | null;
+  signedPdfPath?: string | null;
+}
+
+interface GenerateContractNumberInput {
+  prefix?: string;
+  year?: number;
+  connection?: TxClient | null;
+}
+
+interface ContractDraftUpdateInput {
+  documentHash: string;
+  draftPdfPath: string;
+  status?: string;
+}
+
+interface ContractSignInput {
+  lesseeSignature: string;
+  signedAt: Date;
+  signerIp: string | null;
+  deviceUserAgent: string | null;
+  signedPdfPath: string;
+}
 
 class ContractModel {
   /**
@@ -27,9 +70,9 @@ class ContractModel {
       deviceUserAgent = null,
       draftPdfPath = null,
       signedPdfPath = null,
-    },
-    tx = null,
-  ) {
+    }: ContractCreateInput,
+    tx: TxClient | null = null,
+  ): Promise<Contract | null> {
     const client = tx || prisma;
     const created = await client.contract.create({
       data: {
@@ -37,9 +80,9 @@ class ContractModel {
         rental_id: rentalId,
         customer_id: customerId,
         contract_number: contractNumber,
-        status,
+        status: status as ContractStatus,
         lessee_signature: lesseeSignature,
-        document_hash: documentHash,
+        document_hash: documentHash as string,
         signed_at: signedAt,
         signer_ip: signerIp,
         device_user_agent: deviceUserAgent,
@@ -58,12 +101,16 @@ class ContractModel {
    * locks the current last row and the unique index on contract_number is the
    * final guard against concurrent inserts.
    */
-  static async generateContractNumber({ prefix = 'MADRI', year, connection: tx }) {
+  static async generateContractNumber({
+    prefix = 'MADRI',
+    year,
+    connection: tx,
+  }: GenerateContractNumberInput): Promise<string> {
     const client = tx || prisma;
     const contractYear = year || new Date().getFullYear();
     const numberPrefix = `${prefix}-${contractYear}-`;
 
-    const rows = await client.$queryRaw`
+    const rows = await client.$queryRaw<Array<{ contract_number: string }>>`
       SELECT contract_number
         FROM contracts
        WHERE contract_number LIKE ${`${numberPrefix}%`}
@@ -73,9 +120,10 @@ class ContractModel {
     `;
 
     let nextSequence = 1;
-    if (rows[0]?.contract_number) {
-      const match = /-(\d+)$/.exec(rows[0].contract_number);
-      if (match) {
+    const lastNumber = rows[0]?.contract_number;
+    if (lastNumber) {
+      const match = /-(\d+)$/.exec(lastNumber);
+      if (match?.[1]) {
         nextSequence = Number.parseInt(match[1], 10) + 1;
       }
     }
@@ -87,14 +135,14 @@ class ContractModel {
    * Completes a draft contract after the PDF has been generated and uploaded.
    */
   static async updateDraft(
-    id,
-    { documentHash, draftPdfPath, status = 'pending_signature' },
-    tx = null,
-  ) {
+    id: string,
+    { documentHash, draftPdfPath, status = 'pending_signature' }: ContractDraftUpdateInput,
+    tx: TxClient | null = null,
+  ): Promise<Contract | null> {
     const client = tx || prisma;
     await client.contract.updateMany({
       where: { id },
-      data: { document_hash: documentHash, draft_pdf_path: draftPdfPath, status },
+      data: { document_hash: documentHash, draft_pdf_path: draftPdfPath, status: status as ContractStatus },
     });
     return ContractModel.findById(id, client);
   }
@@ -104,9 +152,9 @@ class ContractModel {
    * signature audit metadata.
    */
   static async markSigned(
-    id,
-    { lesseeSignature, signedAt, signerIp, deviceUserAgent, signedPdfPath },
-  ) {
+    id: string,
+    { lesseeSignature, signedAt, signerIp, deviceUserAgent, signedPdfPath }: ContractSignInput,
+  ): Promise<Contract | null> {
     await prisma.contract.updateMany({
       where: { id },
       data: {
@@ -124,7 +172,7 @@ class ContractModel {
   /**
    * Finds a contract by id.
    */
-  static async findById(id, tx = null) {
+  static async findById(id: string, tx: TxClient | null = null): Promise<Contract | null> {
     const client = tx || prisma;
     return client.contract.findUnique({ where: { id } });
   }
@@ -132,7 +180,7 @@ class ContractModel {
   /**
    * Lists all contracts issued for a rental, most recent first.
    */
-  static async findByRentalId(rentalId) {
+  static async findByRentalId(rentalId: string): Promise<Contract[]> {
     return prisma.contract.findMany({
       where: { rental_id: rentalId },
       orderBy: { issued_at: 'desc' },
@@ -143,10 +191,10 @@ class ContractModel {
    * Cancels a contract and records the reason in notes. The original PDFs and
    * hash are kept as audit evidence; a new contract can then be issued.
    */
-  static async cancel(id, notes) {
+  static async cancel(id: string, notes?: string): Promise<Contract | null> {
     await prisma.contract.updateMany({
       where: { id, status: { not: 'cancelled' } },
-      data: { status: 'cancelled', notes },
+      data: { status: 'cancelled', notes: notes ?? null },
     });
     return ContractModel.findById(id);
   }
@@ -155,7 +203,11 @@ class ContractModel {
    * Updates the delivery status of a contract for a given channel
    * ('whatsapp' | 'email') to 'pending' | 'sent' | 'failed'.
    */
-  static async updateDeliveryStatus(id, channel, status) {
+  static async updateDeliveryStatus(
+    id: string,
+    channel: ContractDeliveryChannel,
+    status: string,
+  ): Promise<void> {
     const column = DELIVERY_STATUS_COLUMNS[channel];
     if (!column) {
       throw new Error(`Unknown delivery channel: ${channel}`);
@@ -164,4 +216,4 @@ class ContractModel {
   }
 }
 
-module.exports = ContractModel;
+export = ContractModel;

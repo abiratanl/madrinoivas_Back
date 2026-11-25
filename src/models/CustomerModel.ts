@@ -1,8 +1,10 @@
-const prisma = require('../config/prisma');
+import type { AddressType, ContactType, Prisma } from '@prisma/client';
+
+import prisma from '../config/prisma';
 
 // Prisma date fields require a full ISO-8601 value; normalize date-only
 // strings ('YYYY-MM-DD') to a Date pinned at UTC midnight.
-const toDateOnly = (value) => {
+const toDateOnly = (value: Date | string | null | undefined): Date | null => {
   if (value === null || value === undefined) return null;
   if (value instanceof Date) return value;
   const s = String(value).trim();
@@ -10,9 +12,58 @@ const toDateOnly = (value) => {
   return new Date(`${s.slice(0, 10)}T00:00:00.000Z`);
 };
 
+interface CustomerFilters {
+  search?: string;
+  includeInactives?: boolean;
+}
+
+interface CustomerAddressInput {
+  type?: string;
+  label?: string;
+  zip_code: string;
+  street: string;
+  number: string;
+  complement?: string | null;
+  neighborhood?: string | null;
+  city: string;
+  state: string;
+  is_default?: boolean | number | null;
+}
+
+interface CustomerContactInput {
+  type: string;
+  value: string;
+  is_primary?: boolean | number | null;
+}
+
+interface CustomerInput {
+  store_id?: string | null;
+  name: string;
+  rg?: string | null;
+  cpf?: string | null;
+  birth_date?: Date | string | null;
+  measurements?: Prisma.InputJsonValue;
+  notes?: string | null;
+  addresses?: CustomerAddressInput[];
+  contacts?: CustomerContactInput[];
+}
+
+interface CustomerUpdateInput {
+  store_id?: string | null;
+  name?: string;
+  rg?: string | null;
+  cpf?: string | null;
+  birth_date?: Date | string | null;
+  measurements?: Prisma.InputJsonValue;
+  notes?: string | null;
+  is_active?: boolean | number;
+  addresses?: CustomerAddressInput[];
+  contacts?: CustomerContactInput[];
+}
+
 class CustomerModel {
-  static async findAll(filters = {}) {
-    const where = { deleted_at: null };
+  static async findAll(filters: CustomerFilters = {}) {
+    const where: Prisma.CustomerWhereInput = { deleted_at: null };
 
     if (filters.search) {
       // mode: 'insensitive' preserves the case-insensitive behavior of the old MySQL collation
@@ -57,14 +108,17 @@ class CustomerModel {
         })
       : [];
 
-    const phoneByCustomer = {};
+    const phoneByCustomer: Record<string, string> = {};
     for (const contact of contacts) {
-      if (!phoneByCustomer[contact.customer_id])
+      if (contact.customer_id && !phoneByCustomer[contact.customer_id]) {
         phoneByCustomer[contact.customer_id] = contact.value;
+      }
     }
-    const cityByCustomer = {};
+    const cityByCustomer: Record<string, string> = {};
     for (const address of addresses) {
-      if (!cityByCustomer[address.customer_id]) cityByCustomer[address.customer_id] = address.city;
+      if (address.customer_id && !cityByCustomer[address.customer_id]) {
+        cityByCustomer[address.customer_id] = address.city;
+      }
     }
 
     return customers.map((customer) => ({
@@ -74,7 +128,7 @@ class CustomerModel {
     }));
   }
 
-  static async findById(id) {
+  static async findById(id: string) {
     const customer = await prisma.customer.findUnique({ where: { id } });
     if (!customer) return null;
 
@@ -88,17 +142,17 @@ class CustomerModel {
     };
   }
 
-  static async findByCpf(cpf) {
+  static async findByCpf(cpf: string | null | undefined) {
     if (!cpf) return null;
     return prisma.customer.findUnique({ where: { cpf } });
   }
 
-  static async findByRg(rg) {
+  static async findByRg(rg: string | null | undefined) {
     if (!rg) return null;
     return prisma.customer.findUnique({ where: { rg } });
   }
 
-  static async create(data) {
+  static async create(data: CustomerInput) {
     const { store_id, name, rg, cpf, birth_date, measurements, notes, addresses, contacts } = data;
 
     const customerId = await prisma.$transaction(async (tx) => {
@@ -120,7 +174,7 @@ class CustomerModel {
             data: {
               customer_id: customer.id,
               store_id: store_id || null,
-              type: addr.type || 'residential',
+              type: (addr.type || 'residential') as AddressType,
               label: addr.label || 'Principal',
               zip_code: addr.zip_code,
               street: addr.street,
@@ -141,7 +195,7 @@ class CustomerModel {
             data: {
               customer_id: customer.id,
               store_id: store_id || null,
-              type: ct.type,
+              type: ct.type as ContactType,
               value: ct.value,
               is_primary: Boolean(ct.is_primary),
             },
@@ -158,7 +212,7 @@ class CustomerModel {
   /**
    * Soft Delete a customer.
    */
-  static async softDelete(id) {
+  static async softDelete(id: string): Promise<boolean> {
     const result = await prisma.customer.updateMany({
       where: { id },
       data: { deleted_at: new Date(), is_active: false },
@@ -170,18 +224,18 @@ class CustomerModel {
    * Hard Delete a customer (Permanent removal).
    * Linked tables rely on ON DELETE CASCADE.
    */
-  static async hardDelete(id) {
+  static async hardDelete(id: string): Promise<boolean> {
     const result = await prisma.customer.deleteMany({ where: { id } });
     return result.count > 0;
   }
 
-  static async update(id, data) {
+  static async update(id: string, data: CustomerUpdateInput): Promise<boolean> {
     return prisma.$transaction(async (tx) => {
       const existing = await tx.customer.findUnique({ where: { id }, select: { store_id: true } });
       const customerStoreId =
         data.store_id !== undefined ? data.store_id : existing?.store_id || null;
 
-      const fields = {};
+      const fields: Prisma.CustomerUncheckedUpdateManyInput = {};
 
       if (data.store_id !== undefined) fields.store_id = data.store_id || null;
       if (data.name !== undefined) fields.name = data.name;
@@ -203,7 +257,7 @@ class CustomerModel {
             data: {
               customer_id: id,
               store_id: customerStoreId,
-              type: addr.type || 'residential',
+              type: (addr.type || 'residential') as AddressType,
               label: addr.label || 'Principal',
               zip_code: addr.zip_code,
               street: addr.street,
@@ -225,7 +279,7 @@ class CustomerModel {
             data: {
               customer_id: id,
               store_id: customerStoreId,
-              type: ct.type,
+              type: ct.type as ContactType,
               value: ct.value,
               is_primary: Boolean(ct.is_primary),
             },
@@ -238,4 +292,4 @@ class CustomerModel {
   }
 }
 
-module.exports = CustomerModel;
+export = CustomerModel;

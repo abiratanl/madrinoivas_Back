@@ -1,10 +1,32 @@
-const prisma = require('../config/prisma');
+import type { Prisma } from '@prisma/client';
+
+import prisma from '../config/prisma';
+
+interface CollectionFilters {
+  store_id?: string;
+  is_active?: boolean | number | string;
+  slug?: string;
+}
+
+interface CollectionInput {
+  store_id: string;
+  name: string;
+  slug: string;
+  description?: string | null;
+  cover_image_url?: string | null;
+  position?: number;
+  is_active?: boolean | number;
+  start_at?: Date | string | null;
+  end_at?: Date | string | null;
+}
+
+type CollectionUpdateInput = Partial<Omit<CollectionInput, 'store_id'>>;
 
 class CollectionModel {
-  static async findAll(filters = {}) {
+  static async findAll(filters: CollectionFilters = {}) {
     const now = new Date();
 
-    const where = {
+    const where: Prisma.CollectionWhereInput = {
       AND: [
         { OR: [{ start_at: null }, { start_at: { lte: now } }] },
         { OR: [{ end_at: null }, { end_at: { gte: now } }] },
@@ -29,7 +51,7 @@ class CollectionModel {
     }));
   }
 
-  static async findById(id) {
+  static async findById(id: string) {
     const row = await prisma.collection.findUnique({
       where: { id },
       include: { store: { select: { name: true } } },
@@ -40,7 +62,7 @@ class CollectionModel {
     return { ...collection, store_name: store.name };
   }
 
-  static async findBySlug(slug, storeId) {
+  static async findBySlug(slug: string, storeId: string) {
     const now = new Date();
 
     const row = await prisma.collection.findFirst({
@@ -62,7 +84,7 @@ class CollectionModel {
     return { ...collection, products_count: _count.products };
   }
 
-  static async create(data) {
+  static async create(data: CollectionInput): Promise<string> {
     const {
       store_id,
       name,
@@ -92,8 +114,8 @@ class CollectionModel {
     return created.id;
   }
 
-  static async update(id, data) {
-    const fields = {};
+  static async update(id: string, data: CollectionUpdateInput): Promise<boolean> {
+    const fields: Prisma.CollectionUpdateManyMutationInput = {};
 
     const allowedFields = [
       'name',
@@ -104,11 +126,12 @@ class CollectionModel {
       'is_active',
       'start_at',
       'end_at',
-    ];
+    ] as const;
 
     for (const field of allowedFields) {
-      if (data[field] !== undefined) {
-        fields[field] = field === 'is_active' ? Boolean(data[field]) : data[field];
+      const value = data[field];
+      if (value !== undefined) {
+        fields[field] = field === 'is_active' ? Boolean(value) : (value as never);
       }
     }
 
@@ -118,12 +141,12 @@ class CollectionModel {
     return result.count > 0;
   }
 
-  static async delete(id) {
+  static async delete(id: string): Promise<boolean> {
     const result = await prisma.collection.deleteMany({ where: { id } });
     return result.count > 0;
   }
 
-  static async slugExists(slug, storeId, excludeId = null) {
+  static async slugExists(slug: string, storeId: string, excludeId: string | null = null) {
     const count = await prisma.collection.count({
       where: {
         slug,
@@ -135,4 +158,4 @@ class CollectionModel {
   }
 }
 
-module.exports = CollectionModel;
+export = CollectionModel;

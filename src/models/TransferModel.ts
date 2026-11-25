@@ -1,5 +1,7 @@
-const prisma = require('../config/prisma');
-const Product = require('./ProductModel');
+import type { Prisma, TransferStatus } from '@prisma/client';
+
+import prisma from '../config/prisma';
+import Product from './ProductModel';
 
 const TRANSFER_INCLUDE = {
   product: {
@@ -12,10 +14,12 @@ const TRANSFER_INCLUDE = {
   to_store: { select: { name: true } },
   requested_user: { select: { name: true } },
   received_user: { select: { name: true } },
-};
+} satisfies Prisma.ProductTransferInclude;
+
+type TransferRow = Prisma.ProductTransferGetPayload<{ include: typeof TRANSFER_INCLUDE }>;
 
 // Rebuilds the shape previously produced by the flat JOIN row
-const mapTransferRow = (t) => {
+const mapTransferRow = (t: TransferRow) => {
   const p = t.product;
   const product = {
     id: t.product_id,
@@ -36,7 +40,7 @@ const mapTransferRow = (t) => {
     updated_at: p.updated_at,
     category_name: p.category ? p.category.name : null,
     image_url: p.images[0] ? p.images[0].url_thumb : null,
-    images: [],
+    images: [] as unknown[],
   };
 
   return {
@@ -57,8 +61,29 @@ const mapTransferRow = (t) => {
   };
 };
 
+interface TransferInput {
+  product_id: string;
+  from_store_id: string;
+  to_store_id: string;
+  requested_by: string;
+  notes?: string | null;
+}
+
+interface TransferFilters {
+  store_id?: string;
+  to_store_id?: string;
+  from_store_id?: string;
+  status?: string;
+  product_id?: string;
+}
+
+interface TransferUpdateInput {
+  to_store_id?: string;
+  notes?: string | null;
+}
+
 class TransferModel {
-  static async create(data) {
+  static async create(data: TransferInput) {
     const { product_id, from_store_id, to_store_id, requested_by, notes } = data;
 
     const created = await prisma.productTransfer.create({
@@ -75,7 +100,7 @@ class TransferModel {
     return { id: created.id, ...data, status: 'active' };
   }
 
-  static async cancelTransfer(transferId, userId) {
+  static async cancelTransfer(transferId: string, userId: string) {
     return prisma.$transaction(async (tx) => {
       const transfer = await tx.productTransfer.findUnique({ where: { id: transferId } });
 
@@ -98,7 +123,7 @@ class TransferModel {
     });
   }
 
-  static async findById(id) {
+  static async findById(id: string) {
     const row = await prisma.productTransfer.findUnique({
       where: { id },
       include: TRANSFER_INCLUDE,
@@ -112,8 +137,8 @@ class TransferModel {
    * Lists transfers. Useful to show "arriving" items at the destination store.
    * Includes the full nested product object (with category_name, image_url, etc.)
    */
-  static async findAll(filters = {}) {
-    const where = {};
+  static async findAll(filters: TransferFilters = {}) {
+    const where: Prisma.ProductTransferWhereInput = {};
 
     // Filter: transfers involving a store (sent or received)
     if (filters.store_id) {
@@ -121,7 +146,7 @@ class TransferModel {
     }
     if (filters.to_store_id) where.to_store_id = filters.to_store_id;
     if (filters.from_store_id) where.from_store_id = filters.from_store_id;
-    if (filters.status) where.status = filters.status;
+    if (filters.status) where.status = filters.status as TransferStatus;
     if (filters.product_id) where.product_id = filters.product_id;
 
     const rows = await prisma.productTransfer.findMany({
@@ -133,8 +158,13 @@ class TransferModel {
     return rows.map(mapTransferRow);
   }
 
-  static async updateStatus(id, status, receivedAt = null, receivedBy = null) {
-    const data = { status };
+  static async updateStatus(
+    id: string,
+    status: string,
+    receivedAt: Date | null = null,
+    receivedBy: string | null = null,
+  ): Promise<boolean> {
+    const data: Prisma.ProductTransferUncheckedUpdateManyInput = { status: status as TransferStatus };
     if (receivedAt) data.received_at = receivedAt;
     if (receivedBy) data.received_by = receivedBy;
 
@@ -142,13 +172,14 @@ class TransferModel {
     return result.count > 0;
   }
 
-  static async update(id, data) {
-    const fields = {};
+  static async update(id: string, data: TransferUpdateInput): Promise<boolean> {
+    const fields: Prisma.ProductTransferUncheckedUpdateManyInput = {};
 
-    const allowedFields = ['to_store_id', 'notes'];
+    const allowedFields = ['to_store_id', 'notes'] as const;
 
     for (const field of allowedFields) {
-      if (data[field] !== undefined) fields[field] = data[field];
+      const value = data[field];
+      if (value !== undefined) fields[field] = value as never;
     }
 
     if (Object.keys(fields).length === 0) return false;
@@ -158,4 +189,4 @@ class TransferModel {
   }
 }
 
-module.exports = TransferModel;
+export = TransferModel;

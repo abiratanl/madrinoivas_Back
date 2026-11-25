@@ -1,4 +1,14 @@
-const prisma = require('../config/prisma');
+import type { Category, Prisma } from '@prisma/client';
+
+import prisma from '../config/prisma';
+
+interface CategoryInput {
+  name: string;
+  description?: string | null;
+  parent_id?: string | null;
+}
+
+type CategoryUpdateInput = Partial<CategoryInput>;
 
 class CategoryModel {
   /**
@@ -24,25 +34,25 @@ class CategoryModel {
     }));
   }
 
-  static async findById(id) {
+  static async findById(id: string): Promise<Category | null> {
     return prisma.category.findUnique({ where: { id } });
   }
 
-  static async create(data) {
+  static async create(data: CategoryInput) {
     const { name, description, parent_id } = data;
 
     // If parent_id is an empty string or undefined, store NULL (root)
     const parentIdValue = parent_id ? parent_id : null;
 
     const created = await prisma.category.create({
-      data: { parent_id: parentIdValue, name, description },
+      data: { parent_id: parentIdValue, name, description: description ?? null },
     });
 
     return { id: created.id, parent_id: parentIdValue, name, description };
   }
 
-  static async update(id, data) {
-    const fields = {};
+  static async update(id: string, data: CategoryUpdateInput): Promise<boolean> {
+    const fields: Prisma.CategoryUncheckedUpdateManyInput = {};
 
     if (data.name !== undefined) fields.name = data.name;
     if (data.description !== undefined) fields.description = data.description;
@@ -55,11 +65,11 @@ class CategoryModel {
     return result.count > 0;
   }
 
-  static async delete(id) {
+  static async delete(id: string): Promise<boolean> {
     // ON DELETE SET NULL makes children become root when a parent is removed.
     const result = await prisma.category.deleteMany({ where: { id } });
     return result.count > 0;
   }
 }
 
-module.exports = CategoryModel;
+export = CategoryModel;

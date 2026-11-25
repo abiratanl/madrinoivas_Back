@@ -1,5 +1,7 @@
-const prisma = require('../config/prisma');
-const AddressModel = require('./AddressModel');
+import type { Contact, ContactType, Prisma } from '@prisma/client';
+
+import prisma from '../config/prisma';
+import AddressModel from './AddressModel';
 
 const STORE_SELECT = {
   id: true,
@@ -11,13 +13,29 @@ const STORE_SELECT = {
   is_active: true,
   created_at: true,
   updated_at: true,
-};
+} satisfies Prisma.StoreSelect;
+
+interface StoreAddressRow {
+  id: string;
+  street: string | null;
+  number: string | null;
+  complement: string | null;
+  neighborhood: string | null;
+  city: string;
+  state: string;
+  zip_code: string;
+  type: string | null;
+  label: string | null;
+  is_default: boolean | null;
+}
+
 
 // Rebuilds the flat "store + default address" row shape returned by the old MySQL JOIN
-const flattenStoreRow = (store) => {
-  const defaultAddress = store.addresses && store.addresses[0] ? store.addresses[0] : null;
-  const row = {
-    ...store,
+const flattenStoreRow = <T extends { addresses?: StoreAddressRow[] }>(store: T) => {
+  const { addresses, ...rest } = store;
+  const defaultAddress = addresses && addresses[0] ? addresses[0] : null;
+  return {
+    ...rest,
     address_id: defaultAddress ? defaultAddress.id : null,
     street: defaultAddress ? defaultAddress.street : null,
     number: defaultAddress ? defaultAddress.number : null,
@@ -30,9 +48,34 @@ const flattenStoreRow = (store) => {
     label: defaultAddress ? defaultAddress.label : null,
     is_default: defaultAddress ? defaultAddress.is_default : null,
   };
-  delete row.addresses;
-  return row;
 };
+
+interface StoreContactInput {
+  type: string;
+  value: string;
+  is_primary?: boolean | number | null;
+}
+
+interface StoreInput {
+  name: string;
+  cnpj?: string | null;
+  owner_name?: string | null;
+  owner_cpf?: string | null;
+  owner_signature?: string | null;
+  addresses?: Parameters<typeof AddressModel.create>[0][];
+  contacts?: StoreContactInput[];
+}
+
+interface StoreUpdateInput {
+  name?: string;
+  cnpj?: string | null;
+  owner_name?: string | null;
+  owner_cpf?: string | null;
+  owner_signature?: string | null;
+  is_active?: boolean | number;
+  addresses?: Parameters<typeof AddressModel.create>[0][];
+  contacts?: StoreContactInput[];
+}
 
 class Store {
   static async findAll(showInactive = false) {
@@ -50,17 +93,17 @@ class Store {
     });
 
     const rows = stores.map(flattenStoreRow);
-    const contactsByStore = await Store._findContactsByStoreIds(rows.map((row) => row.id));
+    const contactsByStore = await Store._findContactsByStoreIds(rows.map((row) => row.id as string));
 
     return rows.map((row) => ({
       ...row,
       address: row.address_id ? AddressModel.formatAddress(row) : null,
       addresses: row.address_id ? [{ ...row }] : [],
-      contacts: contactsByStore[row.id] || [],
+      contacts: contactsByStore[row.id as string] || [],
     }));
   }
 
-  static async findById(id) {
+  static async findById(id: string) {
     const store = await prisma.store.findUnique({ where: { id }, select: STORE_SELECT });
     if (!store) return null;
 
@@ -84,7 +127,7 @@ class Store {
     };
   }
 
-  static async create(storeData) {
+  static async create(storeData: StoreInput) {
     const { name, cnpj, owner_name, owner_cpf, owner_signature, addresses, contacts } = storeData;
 
     const id = await prisma.$transaction(async (tx) => {
@@ -110,7 +153,7 @@ class Store {
           await tx.contact.create({
             data: {
               store_id: store.id,
-              type: ct.type,
+              type: ct.type as ContactType,
               value: ct.value,
               is_primary: Boolean(ct.is_primary),
             },
@@ -124,7 +167,7 @@ class Store {
     return Store.findById(id);
   }
 
-  static async update(id, data) {
+  static async update(id: string, data: StoreUpdateInput): Promise<boolean> {
     return prisma.$transaction(async (tx) => {
       const existing = await tx.store.findUnique({ where: { id }, select: { id: true } });
       if (!existing) return false;
@@ -136,12 +179,13 @@ class Store {
         'owner_cpf',
         'owner_signature',
         'is_active',
-      ];
-      const fields = {};
+      ] as const;
+      const fields: Prisma.StoreUpdateInput = {};
 
       for (const field of updatableFields) {
-        if (data[field] !== undefined) {
-          fields[field] = field === 'is_active' ? Boolean(data[field]) : data[field];
+        const value = data[field];
+        if (value !== undefined) {
+          fields[field] = field === 'is_active' ? Boolean(value) : (value as never);
         }
       }
 
@@ -164,7 +208,7 @@ class Store {
           await tx.contact.create({
             data: {
               store_id: id,
-              type: ct.type,
+              type: ct.type as ContactType,
               value: ct.value,
               is_primary: Boolean(ct.is_primary),
             },
@@ -176,7 +220,7 @@ class Store {
     });
   }
 
-  static async toggleActive(id) {
+  static async toggleActive(id: string): Promise<boolean> {
     const affected = await prisma.$executeRaw`
       UPDATE stores SET is_active = NOT is_active, updated_at = NOW() WHERE id = ${id}
     `;
@@ -184,7 +228,7 @@ class Store {
   }
 
   // Fetch active stores available as transfer destinations (all but the given one)
-  static async findAllForTransfer(excludeStoreId) {
+  static async findAllForTransfer(excludeStoreId: string) {
     const stores = await prisma.store.findMany({
       select: {
         id: true,
@@ -211,7 +255,7 @@ class Store {
   }
 
   // Group contacts by store id for the given set of stores
-  static async _findContactsByStoreIds(storeIds) {
+  static async _findContactsByStoreIds(storeIds: string[]): Promise<Record<string, Contact[]>> {
     if (!storeIds || storeIds.length === 0) return {};
 
     const rows = await prisma.contact.findMany({
@@ -219,12 +263,14 @@ class Store {
       orderBy: [{ is_primary: 'desc' }, { created_at: 'asc' }],
     });
 
-    return rows.reduce((acc, contact) => {
-      if (!acc[contact.store_id]) acc[contact.store_id] = [];
-      acc[contact.store_id].push(contact);
+    return rows.reduce<Record<string, Contact[]>>((acc, contact) => {
+      if (contact.store_id) {
+        if (!acc[contact.store_id]) acc[contact.store_id] = [];
+        (acc[contact.store_id] as Contact[]).push(contact);
+      }
       return acc;
     }, {});
   }
 }
 
-module.exports = Store;
+export = Store;

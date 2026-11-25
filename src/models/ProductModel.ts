@@ -1,15 +1,53 @@
-const prisma = require('../config/prisma');
+import { DeleteObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import type { Prisma, ProductImage, ProductStatus } from '@prisma/client';
+
+import prisma from '../config/prisma';
+
+type TxClient = Prisma.TransactionClient;
+
+interface ProductFilters {
+  store_id?: string;
+  category_id?: string;
+  collection_id?: string;
+  status?: string;
+  is_featured?: boolean | number | string;
+}
+
+interface ProductImageInput {
+  id: string;
+  url_thumb: string;
+  url_full: string;
+  is_main?: boolean | number | null;
+}
+
+interface ProductInput {
+  store_id: string;
+  category_id?: string | null;
+  collection_id?: string | null;
+  code: string;
+  name: string;
+  description?: string | null;
+  size?: string | null;
+  color?: string | null;
+  brand?: string | null;
+  purchase_price?: number | string;
+  rental_price?: number | string;
+  status?: string;
+  is_featured?: boolean | number;
+}
+
+type ProductUpdateInput = Partial<ProductInput>;
 
 class ProductModel {
-  static async findAll(filters = {}) {
-    const where = {};
+  static async findAll(filters: ProductFilters = {}) {
+    const where: Prisma.ProductWhereInput = {};
 
     if (filters.store_id) where.store_id = filters.store_id;
     if (filters.category_id && filters.category_id !== '') where.category_id = filters.category_id;
     if (filters.collection_id && filters.collection_id !== '') {
       where.collection_id = filters.collection_id;
     }
-    if (filters.status && filters.status !== '') where.status = filters.status;
+    if (filters.status && filters.status !== '') where.status = filters.status as ProductStatus;
     if (filters.is_featured !== undefined) where.is_featured = Boolean(filters.is_featured);
 
     const rows = await prisma.product.findMany({
@@ -31,7 +69,7 @@ class ProductModel {
     }));
   }
 
-  static async findById(id) {
+  static async findById(id: string) {
     const row = await prisma.product.findUnique({
       where: { id },
       include: {
@@ -52,14 +90,14 @@ class ProductModel {
     };
   }
 
-  static async getImagesByProductId(productId) {
+  static async getImagesByProductId(productId: string): Promise<ProductImage[]> {
     return prisma.productImage.findMany({
       where: { product_id: productId },
       orderBy: [{ is_main: 'desc' }, { created_at: 'asc' }],
     });
   }
 
-  static async deleteImages(productId, imageIdsToKeep = []) {
+  static async deleteImages(productId: string, imageIdsToKeep: string[] = []): Promise<void> {
     const currentImages = await this.getImagesByProductId(productId);
     const idsToKeepSet = new Set(imageIdsToKeep);
 
@@ -67,20 +105,19 @@ class ProductModel {
 
     if (toDelete.length === 0) return;
 
-    const { S3Client, DeleteObjectCommand } = require('@aws-sdk/client-s3');
     const r2Client = new S3Client({
       region: 'auto',
       endpoint: process.env.AWS_ENDPOINT,
       credentials: {
-        accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-        secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+        accessKeyId: process.env.AWS_ACCESS_KEY_ID as string,
+        secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY as string,
       },
     });
 
-    const baseUrl = process.env.AWS_URL.replace(/\/$/, '');
+    const baseUrl = (process.env.AWS_URL as string).replace(/\/$/, '');
     const bucket = process.env.AWS_BUCKET;
 
-    const extractKey = (url) => {
+    const extractKey = (url: string): string | null => {
       const prefix = `${baseUrl}/`;
       return url.startsWith(prefix) ? url.slice(prefix.length) : null;
     };
@@ -102,22 +139,23 @@ class ProductModel {
     });
 
     const deletedMain = toDelete.some((img) => img.is_main);
-    if (deletedMain && imageIdsToKeep.length > 0) {
+    const firstKeptId = imageIdsToKeep[0];
+    if (deletedMain && firstKeptId) {
       await prisma.productImage.updateMany({
-        where: { id: imageIdsToKeep[0] },
+        where: { id: firstKeptId },
         data: { is_main: true },
       });
     }
   }
 
-  static async resetMainImage(productId) {
+  static async resetMainImage(productId: string): Promise<void> {
     await prisma.productImage.updateMany({
       where: { product_id: productId },
       data: { is_main: false },
     });
   }
 
-  static async setMainImage(productId, imageId) {
+  static async setMainImage(productId: string, imageId: string): Promise<void> {
     await this.resetMainImage(productId);
     await prisma.productImage.updateMany({
       where: { id: imageId, product_id: productId },
@@ -125,7 +163,7 @@ class ProductModel {
     });
   }
 
-  static async addImages(productId, imagesArray) {
+  static async addImages(productId: string, imagesArray: ProductImageInput[]): Promise<void> {
     if (!imagesArray || imagesArray.length === 0) return;
 
     await prisma.productImage.createMany({
@@ -139,7 +177,7 @@ class ProductModel {
     });
   }
 
-  static async create(data) {
+  static async create(data: ProductInput): Promise<string> {
     const {
       store_id,
       category_id,
@@ -169,7 +207,7 @@ class ProductModel {
         brand: brand || null,
         purchase_price: purchase_price || 0,
         rental_price: rental_price || 0,
-        status: status || 'available',
+        status: (status || 'available') as ProductStatus,
         is_featured: Boolean(is_featured),
       },
     });
@@ -177,9 +215,13 @@ class ProductModel {
     return created.id;
   }
 
-  static async update(id, data, tx = null) {
+  static async update(
+    id: string,
+    data: ProductUpdateInput,
+    tx: TxClient | null = null,
+  ): Promise<boolean> {
     const client = tx || prisma;
-    const fields = {};
+    const fields: Prisma.ProductUncheckedUpdateManyInput = {};
 
     const allowedFields = [
       'category_id',
@@ -195,11 +237,12 @@ class ProductModel {
       'status',
       'store_id',
       'is_featured',
-    ];
+    ] as const;
 
     for (const field of allowedFields) {
-      if (data[field] !== undefined) {
-        fields[field] = field === 'is_featured' ? Boolean(data[field]) : data[field];
+      const value = data[field];
+      if (value !== undefined) {
+        fields[field] = field === 'is_featured' ? Boolean(value) : (value as never);
       }
     }
 
@@ -209,10 +252,10 @@ class ProductModel {
     return result.count > 0;
   }
 
-  static async delete(id) {
+  static async delete(id: string): Promise<boolean> {
     const result = await prisma.product.deleteMany({ where: { id } });
     return result.count > 0;
   }
 }
 
-module.exports = ProductModel;
+export = ProductModel;

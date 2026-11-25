@@ -1,10 +1,39 @@
-const prisma = require('../config/prisma');
+import type { BannerButtonVariant, BannerOverlayPosition, Prisma } from '@prisma/client';
+
+import prisma from '../config/prisma';
+
+interface BannerFilters {
+  store_id?: string;
+  is_active?: boolean | number | string;
+}
+
+interface BannerInput {
+  store_id: string;
+  title?: string | null;
+  subtitle?: string | null;
+  image_url: string;
+  mobile_image_url?: string | null;
+  link_url?: string | null;
+  collection_id?: string | null;
+  button_text?: string | null;
+  button_variant?: string;
+  overlay_position?: string;
+  overlay_bg_color?: string | null;
+  text_color?: string;
+  position?: number;
+  is_active?: boolean | number;
+  start_at?: Date | string | null;
+  end_at?: Date | string | null;
+  target_blank?: boolean | number;
+}
+
+type BannerUpdateInput = Partial<Omit<BannerInput, 'store_id'>>;
 
 class BannerModel {
-  static async findAll(filters = {}) {
+  static async findAll(filters: BannerFilters = {}) {
     const now = new Date();
 
-    const where = {
+    const where: Prisma.BannerWhereInput = {
       AND: [
         { OR: [{ start_at: null }, { start_at: { lte: now } }] },
         { OR: [{ end_at: null }, { end_at: { gte: now } }] },
@@ -27,7 +56,7 @@ class BannerModel {
     }));
   }
 
-  static async findById(id) {
+  static async findById(id: string) {
     const row = await prisma.banner.findUnique({
       where: { id },
       include: {
@@ -46,7 +75,7 @@ class BannerModel {
     };
   }
 
-  static async create(data) {
+  static async create(data: BannerInput): Promise<string> {
     const {
       store_id,
       title,
@@ -77,8 +106,8 @@ class BannerModel {
         link_url: link_url || null,
         collection_id: collection_id || null,
         button_text: button_text || null,
-        button_variant: button_variant || 'primary',
-        overlay_position: overlay_position || 'center',
+        button_variant: (button_variant || 'primary') as BannerButtonVariant,
+        overlay_position: (overlay_position || 'center') as BannerOverlayPosition,
         overlay_bg_color: overlay_bg_color || null,
         text_color: text_color || '#FFFFFF',
         position: position || 0,
@@ -92,8 +121,8 @@ class BannerModel {
     return created.id;
   }
 
-  static async update(id, data) {
-    const fields = {};
+  static async update(id: string, data: BannerUpdateInput): Promise<boolean> {
+    const fields: Prisma.BannerUpdateManyMutationInput = {};
 
     const allowedFields = [
       'title',
@@ -112,14 +141,15 @@ class BannerModel {
       'start_at',
       'end_at',
       'target_blank',
-    ];
+    ] as const;
 
     for (const field of allowedFields) {
-      if (data[field] !== undefined) {
+      const value = data[field];
+      if (value !== undefined) {
         if (field === 'is_active' || field === 'target_blank') {
-          fields[field] = Boolean(data[field]);
+          fields[field] = Boolean(value);
         } else {
-          fields[field] = data[field];
+          (fields as Record<string, unknown>)[field] = value;
         }
       }
     }
@@ -130,10 +160,10 @@ class BannerModel {
     return result.count > 0;
   }
 
-  static async delete(id) {
+  static async delete(id: string): Promise<boolean> {
     const result = await prisma.banner.deleteMany({ where: { id } });
     return result.count > 0;
   }
 }
 
-module.exports = BannerModel;
+export = BannerModel;
