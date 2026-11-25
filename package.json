@@ -1,5 +1,5 @@
 {
-  "name": "madrinoivas_Back",
+  "name": "madrinoivas_back",
   "version": "1.0.0",
   "description": "Professional foundation for Node.js APIs",
   "main": "dist/server.js",
@@ -7,16 +7,16 @@
     "start": "node dist/server.js",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit",
-    "dev": "fuser -k 3000/tcp 2>/dev/null || true && tsx watch src/server.js",
-    "dev:legacy": "fuser -k 3000/tcp 2>/dev/null || true && nodemon -L src/server.js",
+    "dev": "fuser -k 3000/tcp 2>/dev/null || true && tsx watch src/server.ts",
+    "dev:legacy": "fuser -k 3000/tcp 2>/dev/null || true && nodemon -L src/server.ts",
     "dev:start": "docker compose up -d db && fuser -k 3000/tcp 2>/dev/null || true && npm run dev",
     "dev:docker": "docker compose --profile dev up -d && docker compose logs -f api",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "test:watch": "cross-env NODE_ENV=test jest --watch",
     "test": "cross-env NODE_ENV=test jest --runInBand --forceExit",
-    "seed:admin": "node src/scripts/createAdmin.js",
-    "seed": "node src/scripts/seed.js",
+    "seed:admin": "tsx src/scripts/createAdmin.ts",
+    "seed": "tsx src/scripts/seed.ts",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:deploy": "prisma migrate deploy",
@@ -30,7 +30,16 @@
     "testEnvironment": "node",
     "setupFiles": [
       "<rootDir>/tests/setup.js"
-    ]
+    ],
+    "transform": {
+      "^.+\\.ts$": [
+        "ts-jest",
+        {
+          "isolatedModules": true
+        }
+      ],
+      "^.+\\.js$": "babel-jest"
+    }
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.958.0",
@@ -55,10 +64,14 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.2",
+    "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
+    "@types/form-data": "^2.2.1",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/multer": "^2.3.0",
     "@types/node": "^26.6.7",
+    "@types/nodemailer": "^8.0.2",
+    "@types/pdfkit": "^0.17.7",
     "@types/uuid": "^10.0.0",
     "cross-env": "^10.1.0",
     "eslint": "^9.39.2",
@@ -71,6 +84,7 @@
     "prettier": "^3.7.4",
     "prisma": "^6.19.3",
     "supertest": "^7.1.4",
+    "ts-jest": "^29.4.15",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3"
   }
