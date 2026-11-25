@@ -1,18 +1,21 @@
-const crypto = require('crypto');
-const UserModel = require('../models/UserModel');
-const bcrypt = require('bcryptjs');
-const prisma = require('../config/prisma');
-const { uploadImage } = require('../services/uploadService');
-const emailService = require('../services/emailService');
+import crypto from 'crypto';
+
+import bcrypt from 'bcryptjs';
+import type { Request, Response } from 'express';
+
+import prisma from '../config/prisma';
+import UserModel from '../models/UserModel';
+import * as emailService from '../services/emailService';
+import { uploadImage } from '../services/uploadService';
 
 class UserController {
   /**
    * Get Current User Profile (Locked to the Token ID)
    */
-  static async getMe(req, res) {
+  static async getMe(req: Request, res: Response) {
     try {
       // req.user.id comes from the authMiddleware
-      const userId = req.user.id;
+      const userId = req.user!.id;
       const user = await UserModel.findById(userId);
 
       if (!user) {
@@ -29,9 +32,9 @@ class UserController {
   /**
    * Update Current User Profile (Restricted fields)
    */
-  static async updateMe(req, res) {
+  static async updateMe(req: Request, res: Response) {
     try {
-      const userId = req.user.id;
+      const userId = req.user!.id;
       const { name } = req.body;
 
       // Security: Prevent updating sensitive fields via this route
@@ -70,7 +73,7 @@ class UserController {
   /**
    * Get all active users.
    */
-  static async getAllUsers(req, res) {
+  static async getAllUsers(_req: Request, res: Response) {
     try {
       const users = await UserModel.findAll();
       res.status(200).json({ status: 'success', data: users });
@@ -83,10 +86,10 @@ class UserController {
   /**
    * Get a single active user by UUID.
    */
-  static async getUserById(req, res) {
+  static async getUserById(req: Request, res: Response) {
     try {
       const { id } = req.params;
-      const user = await UserModel.findById(id);
+      const user = await UserModel.findById(id as string);
 
       if (!user) {
         return res.status(404).json({ status: 'fail', message: 'Usuário não encontrado.' });
@@ -102,7 +105,7 @@ class UserController {
   /**
    * Create a new user.
    */
-  static async createUser(req, res) {
+  static async createUser(req: Request, res: Response) {
     try {
       const { name, email, role, store_id } = req.body;
 
@@ -168,12 +171,12 @@ class UserController {
   /**
    * Update an existing user.
    */
-  static async updateUser(req, res) {
+  static async updateUser(req: Request, res: Response) {
     try {
       const { id } = req.params;
       const { name, role, is_active, store_id } = req.body;
 
-      const updated = await UserModel.update(id, { name, role, is_active, store_id });
+      const updated = await UserModel.update(id as string, { name, role, is_active, store_id });
 
       if (!updated) {
         return res.status(404).json({
@@ -192,10 +195,10 @@ class UserController {
   /**
    * Soft delete a user.
    */
-  static async deleteUser(req, res) {
+  static async deleteUser(req: Request, res: Response) {
     try {
       const { id } = req.params;
-      const deleted = await UserModel.softDelete(id);
+      const deleted = await UserModel.softDelete(id as string);
 
       if (!deleted) {
         return res
@@ -210,7 +213,7 @@ class UserController {
     }
   }
 
-  static async updateAvatar(req, res) {
+  static async updateAvatar(req: Request, res: Response) {
     try {
       // 1. Verificação do arquivo
       if (!req.file) {
@@ -226,7 +229,7 @@ class UserController {
 
       // 3. Atualizar no Banco de Dados
       // Nota: Idealmente você moveria essa query para o UserModel, mas aqui funciona perfeitamente
-      const userId = req.user.id; // O ID vem do middleware 'protect'
+      const userId = req.user!.id; // O ID vem do middleware 'protect'
       await prisma.user.updateMany({ where: { id: userId }, data: { avatar: avatarUrl } });
 
       // 4. Resposta de Sucesso
@@ -247,4 +250,4 @@ class UserController {
   }
 }
 
-module.exports = UserController;
+export = UserController;

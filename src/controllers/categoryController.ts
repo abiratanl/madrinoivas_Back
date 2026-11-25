@@ -1,6 +1,8 @@
-const Category = require('../models/CategoryModel');
+import type { Request, Response } from 'express';
 
-exports.getAllCategories = async (req, res) => {
+import Category from '../models/CategoryModel';
+
+export const getAllCategories = async (_req: Request, res: Response) => {
   try {
     const categories = await Category.findAll();
     res.status(200).json({ status: 'success', data: categories });
@@ -10,10 +12,10 @@ exports.getAllCategories = async (req, res) => {
   }
 };
 
-exports.getCategoryById = async (req, res) => {
+export const getCategoryById = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const category = await Category.findById(id);
+    const category = await Category.findById(id as string);
 
     if (!category) {
       return res.status(404).json({ status: 'error', message: 'Categoria não encontrada.' });
@@ -26,7 +28,7 @@ exports.getCategoryById = async (req, res) => {
   }
 };
 
-exports.createCategory = async (req, res) => {
+export const createCategory = async (req: Request, res: Response) => {
   try {
     const { name, description, parent_id } = req.body;
 
@@ -45,10 +47,10 @@ exports.createCategory = async (req, res) => {
   }
 };
 
-exports.updateCategory = async (req, res) => {
+export const updateCategory = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const updated = await Category.update(id, req.body);
+    const updated = await Category.update(id as string, req.body);
 
     if (!updated) {
       return res
@@ -63,10 +65,10 @@ exports.updateCategory = async (req, res) => {
   }
 };
 
-exports.deleteCategory = async (req, res) => {
+export const deleteCategory = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const deleted = await Category.delete(id);
+    const deleted = await Category.delete(id as string);
 
     if (!deleted) {
       return res.status(404).json({ status: 'error', message: 'Categoria não encontrada.' });
@@ -75,7 +77,7 @@ exports.deleteCategory = async (req, res) => {
     res.status(200).json({ status: 'success', message: 'Categoria removida com sucesso.' });
   } catch (error) {
     // Foreign key error handling (if there are linked products and no cascade)
-    if (error.code === 'P2003') {
+    if ((error as { code?: string }).code === 'P2003') {
       return res.status(400).json({
         status: 'error',
         message: 'Não é possível excluir esta categoria pois existem produtos vinculados a ela.',

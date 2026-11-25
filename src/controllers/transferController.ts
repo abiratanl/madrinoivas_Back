@@ -1,17 +1,20 @@
-const Transfer = require('../models/TransferModel');
-const Product = require('../models/ProductModel'); // Precisamos atualizar o produto
-const {
+import type { Request, Response } from 'express';
+
+import {
+  canAccessStore,
+  getUserStoreId,
   isGlobalRole,
   isLocalManager,
-  getUserStoreId,
-  canAccessStore,
-} = require('../middlewares/storeScopeMiddleware');
+} from '../middlewares/storeScopeMiddleware';
+import Product from '../models/ProductModel'; // Precisamos atualizar o produto
+import Store from '../models/StoreModel';
+import Transfer from '../models/TransferModel';
 
 // 1. Solicitar Transferência (Inicia o processo)
-exports.requestTransfer = async (req, res) => {
+export const requestTransfer = async (req: Request, res: Response) => {
   try {
     const { product_id, to_store_id } = req.body;
-    const requesterId = req.user.id;
+    const requesterId = req.user!.id;
 
     if (!product_id || !to_store_id) {
       return res.status(400).json({ message: 'ID do produto e Loja de destino são obrigatórios.' });
@@ -64,10 +67,10 @@ exports.requestTransfer = async (req, res) => {
 };
 
 // 2. Receber Produto (Finaliza o processo)
-exports.receiveTransfer = async (req, res) => {
+export const receiveTransfer = async (req: Request, res: Response) => {
   try {
     const { transfer_id } = req.body;
-    const userId = req.user.id;
+    const userId = req.user!.id;
 
     const transfer = await Transfer.findById(transfer_id);
 
@@ -108,24 +111,24 @@ exports.receiveTransfer = async (req, res) => {
 };
 
 // 3. Listar Transferências (Pendentes ou Histórico)
-exports.getMyTransfers = async (req, res) => {
+export const getMyTransfers = async (req: Request, res: Response) => {
   try {
-    const filters = {};
+    const filters: { store_id?: string; to_store_id?: string; status?: string } = {};
     const userStoreId = getUserStoreId(req.user);
 
     if (isLocalManager(req.user)) {
       // O gerente local acompanha transferências enviadas e recebidas.
-      filters.store_id = userStoreId;
+      filters.store_id = userStoreId as string;
     } else if (userStoreId && !isGlobalRole(req.user)) {
       // Funcionários continuam a ver o que está a chegar à sua loja.
       filters.to_store_id = userStoreId;
     } else if (req.query.store_id) {
-      filters.store_id = req.query.store_id;
+      filters.store_id = req.query.store_id as string;
     }
 
     // Podemos passar status via query (ex: ?status=active)
     if (req.query.status) {
-      filters.status = req.query.status;
+      filters.status = req.query.status as string;
     }
 
     const transfers = await Transfer.findAll(filters);
@@ -137,18 +140,18 @@ exports.getMyTransfers = async (req, res) => {
 };
 
 // 4. Iniciar Transferência a partir do Produto (Frontend: POST /products/:productId/transfer)
-exports.requestTransferFromProduct = async (req, res) => {
+export const requestTransferFromProduct = async (req: Request, res: Response) => {
   try {
     const { productId } = req.params;
     const { to_store_id, notes } = req.body;
-    const requesterId = req.user.id;
+    const requesterId = req.user!.id;
 
     if (!to_store_id) {
       return res.status(400).json({ message: 'Loja de destino é obrigatória.' });
     }
 
     // Buscar produto para validar
-    const product = await Product.findById(productId);
+    const product = await Product.findById(productId as string);
 
     if (!product) {
       return res.status(404).json({ message: 'Produto não encontrado.' });
@@ -171,11 +174,11 @@ exports.requestTransferFromProduct = async (req, res) => {
     }
 
     // A. Atualiza status do produto para 'transferring'
-    await Product.update(productId, { status: 'transferring' });
+    await Product.update(productId as string, { status: 'transferring' });
 
     // B. Cria registo de transferência
     const newTransfer = await Transfer.create({
-      product_id: productId,
+      product_id: productId as string,
       from_store_id: product.store_id,
       to_store_id,
       requested_by: requesterId,
@@ -194,11 +197,11 @@ exports.requestTransferFromProduct = async (req, res) => {
 };
 
 // 5. Receber Transferência a partir do Produto (Frontend: POST /products/:productId/receive)
-exports.receiveTransferFromProduct = async (req, res) => {
+export const receiveTransferFromProduct = async (req: Request, res: Response) => {
   try {
     const { productId } = req.params;
     const { transfer_id } = req.body;
-    const userId = req.user.id;
+    const userId = req.user!.id;
 
     const transfer = await Transfer.findById(transfer_id);
 
@@ -241,11 +244,11 @@ exports.receiveTransferFromProduct = async (req, res) => {
 };
 
 // 6. Listar Transferências de um Produto (Frontend: GET /products/:productId/transfers)
-exports.getTransfersByProduct = async (req, res) => {
+export const getTransfersByProduct = async (req: Request, res: Response) => {
   try {
     const { productId } = req.params;
 
-    let transfers = await Transfer.findAll({ product_id: productId });
+    let transfers = await Transfer.findAll({ product_id: productId as string });
 
     if (isLocalManager(req.user)) {
       const userStoreId = getUserStoreId(req.user);
@@ -264,12 +267,12 @@ exports.getTransfersByProduct = async (req, res) => {
 };
 
 // 7. Cancelar Transferência (Frontend: PATCH /transfers/:id/cancel)
-exports.cancelTransfer = async (req, res) => {
+export const cancelTransfer = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const userId = req.user.id;
+    const userId = req.user!.id;
 
-    const transfer = await Transfer.findById(id);
+    const transfer = await Transfer.findById(id as string);
 
     if (!transfer) {
       return res.status(404).json({ message: 'Transferência não encontrada.' });
@@ -294,7 +297,7 @@ exports.cancelTransfer = async (req, res) => {
     }
 
     // Usar transaction no model
-    await Transfer.cancelTransfer(id, userId);
+    await Transfer.cancelTransfer(id as string, userId);
 
     res.status(200).json({
       status: 'success',
@@ -304,10 +307,10 @@ exports.cancelTransfer = async (req, res) => {
   } catch (error) {
     console.error('Erro ao cancelar transferência:', error);
 
-    if (error.message === 'NOT_FOUND') {
+    if ((error as Error).message === 'NOT_FOUND') {
       return res.status(404).json({ message: 'Transferência não encontrada.' });
     }
-    if (error.message === 'INVALID_STATUS') {
+    if ((error as Error).message === 'INVALID_STATUS') {
       return res
         .status(400)
         .json({ message: 'Apenas transferências ativas podem ser canceladas.' });
@@ -318,12 +321,12 @@ exports.cancelTransfer = async (req, res) => {
 };
 
 // 8. Atualizar Transferência (Frontend: PUT /transfers/:id)
-exports.updateTransfer = async (req, res) => {
+export const updateTransfer = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { to_store_id, notes } = req.body;
 
-    const transfer = await Transfer.findById(id);
+    const transfer = await Transfer.findById(id as string);
 
     if (!transfer) {
       return res.status(404).json({ message: 'Transferência não encontrada.' });
@@ -354,21 +357,20 @@ exports.updateTransfer = async (req, res) => {
 
     // Validar se to_store_id existe (opcional - verificar se a loja existe)
     if (to_store_id) {
-      const Store = require('../models/StoreModel');
       const store = await Store.findById(to_store_id);
       if (!store) {
         return res.status(404).json({ message: 'Loja de destino não encontrada.' });
       }
     }
 
-    const updateData = {};
+    const updateData: { to_store_id?: string; notes?: string | null } = {};
     if (to_store_id !== undefined) updateData.to_store_id = to_store_id;
     if (notes !== undefined) updateData.notes = notes;
 
-    await Transfer.update(id, updateData);
+    await Transfer.update(id as string, updateData);
 
     // Buscar transferência atualizada
-    const updatedTransfer = await Transfer.findById(id);
+    const updatedTransfer = await Transfer.findById(id as string);
 
     res.status(200).json({
       status: 'success',
@@ -380,5 +382,3 @@ exports.updateTransfer = async (req, res) => {
     res.status(500).json({ status: 'error', message: 'Erro interno ao atualizar transferência.' });
   }
 };
-
-module.exports = exports;

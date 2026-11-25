@@ -1,13 +1,20 @@
-const RentalModel = require('../models/RentalModel');
-const ContractModel = require('../models/ContractModel');
-const contractService = require('../services/contractService');
-const { canAccessStore } = require('../middlewares/storeScopeMiddleware');
+import type { Contract } from '@prisma/client';
+import type { Request, Response } from 'express';
 
-function denyStoreAccess(res, message = 'Acesso negado a contratos de outra loja.') {
+import { canAccessStore } from '../middlewares/storeScopeMiddleware';
+import ContractModel from '../models/ContractModel';
+import RentalModel from '../models/RentalModel';
+import * as contractService from '../services/contractService';
+
+function denyStoreAccess(res: Response, message = 'Acesso negado a contratos de outra loja.') {
   return res.status(403).json({ message });
 }
 
-async function contractBelongsToUserStore(req, res, contract) {
+async function contractBelongsToUserStore(
+  req: Request,
+  res: Response,
+  contract: Contract | null,
+): Promise<boolean> {
   if (!contract?.rental_id) return true;
   const rental = await RentalModel.findById(contract.rental_id);
   if (!rental) {
@@ -24,9 +31,9 @@ async function contractBelongsToUserStore(req, res, contract) {
 /**
  * Captures the signing audit metadata from the tablet request.
  */
-function getAuditMetadata(req) {
+function getAuditMetadata(req: Request) {
   return {
-    signerIp: req.ip,
+    signerIp: req.ip || null,
     deviceUserAgent: req.headers['user-agent'] || null,
     signedAt: new Date(),
   };
@@ -36,7 +43,7 @@ function getAuditMetadata(req) {
  * After signing, deliver the definitive PDF to the customer's WhatsApp/e-mail
  * contacts without blocking the HTTP response. Disabled in tests.
  */
-function triggerAutomaticDelivery(contractId, userId) {
+function triggerAutomaticDelivery(contractId: string, userId: string | null | undefined): void {
   if (
     process.env.NODE_ENV === 'test' ||
     process.env.CONTRACT_AUTO_DELIVERY === 'false' ||
@@ -54,7 +61,7 @@ function triggerAutomaticDelivery(contractId, userId) {
  * POST /api/contracts/generate
  * Generates and persists the original draft PDF in R2 (Step A).
  */
-exports.generateContractDraft = async (req, res) => {
+export const generateContractDraft = async (req: Request, res: Response) => {
   try {
     const rentalId = req.body?.rental_id || req.body?.rentalId || req.body?.id;
     if (!rentalId) {
@@ -70,7 +77,7 @@ exports.generateContractDraft = async (req, res) => {
     }
 
     const { contract, contractNumber, documentHash, draftPdfPath, draftPdfUrl } =
-      await contractService.generateContractDraft(rentalId, req.user.id);
+      await contractService.generateContractDraft(rentalId, req.user!.id);
 
     res.status(201).json({
       status: 'success',
@@ -88,10 +95,10 @@ exports.generateContractDraft = async (req, res) => {
       },
     });
   } catch (error) {
-    if (error.message === 'RENTAL_NOT_FOUND') {
+    if ((error as Error).message === 'RENTAL_NOT_FOUND') {
       return res.status(404).json({ message: 'Aluguel não encontrado.' });
     }
-    if (error.message === 'RENTAL_CANCELLED') {
+    if ((error as Error).message === 'RENTAL_CANCELLED') {
       return res
         .status(422)
         .json({ message: 'Não é possível gerar contrato de um aluguel cancelado.' });
@@ -106,7 +113,7 @@ exports.generateContractDraft = async (req, res) => {
  * Overlays the tablet signature on the draft, persists the definitive PDF in
  * R2 and records the audit metadata (Step B).
  */
-exports.signContract = async (req, res) => {
+export const signContract = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { lessee_signature } = req.body || {};
@@ -115,7 +122,7 @@ exports.signContract = async (req, res) => {
       return res.status(400).json({ message: 'A assinatura da locatária é obrigatória.' });
     }
 
-    const contract = await ContractModel.findById(id);
+    const contract = await ContractModel.findById(id as string);
     if (!contract) {
       return res.status(404).json({ message: 'Contrato não encontrado.' });
     }
@@ -124,25 +131,28 @@ exports.signContract = async (req, res) => {
     const metadata = getAuditMetadata(req);
     let result;
     try {
-      result = await contractService.signContract(id, lessee_signature, metadata);
+      result = await contractService.signContract(id as string, lessee_signature, metadata);
     } catch (error) {
-      if (error.message === 'INVALID_SIGNATURE') {
+      if ((error as Error).message === 'INVALID_SIGNATURE') {
         return res
           .status(400)
           .json({ message: 'Assinatura inválida. Capture a assinatura novamente.' });
       }
-      if (error.message === 'CONTRACT_NOT_FOUND') {
+      if ((error as Error).message === 'CONTRACT_NOT_FOUND') {
         return res.status(404).json({ message: 'Contrato não encontrado.' });
       }
-      if (error.message === 'CONTRACT_ALREADY_SIGNED') {
+      if ((error as Error).message === 'CONTRACT_ALREADY_SIGNED') {
         return res.status(409).json({ message: 'Este contrato já foi assinado.' });
       }
-      if (error.message === 'DRAFT_NOT_FOUND' || error.message === 'DRAFT_HASH_MISMATCH') {
+      if (
+        (error as Error).message === 'DRAFT_NOT_FOUND' ||
+        (error as Error).message === 'DRAFT_HASH_MISMATCH'
+      ) {
         return res.status(409).json({
           message: 'O PDF original não está disponível ou falhou na verificação de integridade.',
         });
       }
-      if (error.message === 'RENTAL_CANCELLED') {
+      if ((error as Error).message === 'RENTAL_CANCELLED') {
         return res
           .status(422)
           .json({ message: 'Não é possível assinar o contrato de um aluguel cancelado.' });
@@ -150,23 +160,23 @@ exports.signContract = async (req, res) => {
       throw error;
     }
 
-    triggerAutomaticDelivery(id, req.user.id);
+    triggerAutomaticDelivery(id as string, req.user!.id);
 
     res.status(200).json({
       status: 'success',
       message: 'Contrato assinado com sucesso.',
       data: {
-        id: result.contract.id,
-        contract_number: result.contract.contract_number,
-        status: result.contract.status,
-        document_hash: result.contract.document_hash,
-        signed_at: result.contract.signed_at,
-        signer_ip: result.contract.signer_ip,
-        device_user_agent: result.contract.device_user_agent,
-        draft_pdf_path: result.contract.draft_pdf_path,
+        id: result.contract?.id,
+        contract_number: result.contract?.contract_number,
+        status: result.contract?.status,
+        document_hash: result.contract?.document_hash,
+        signed_at: result.contract?.signed_at,
+        signer_ip: result.contract?.signer_ip,
+        device_user_agent: result.contract?.device_user_agent,
+        draft_pdf_path: result.contract?.draft_pdf_path,
         signed_pdf_path: result.signedPdfPath,
         signed_pdf_url: result.signedPdfUrl,
-        pdf_url: `/api/contracts/${result.contract.id}/pdf`,
+        pdf_url: `/api/contracts/${result.contract?.id}/pdf`,
       },
     });
   } catch (error) {
@@ -180,7 +190,7 @@ exports.signContract = async (req, res) => {
  * Cancels a contract (admin, owner or local_manager only), records the reason
  * in notes and keeps the PDFs/hash as audit evidence.
  */
-exports.cancelContract = async (req, res) => {
+export const cancelContract = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const rawNotes = req.body?.notes ?? req.body?.reason;
@@ -195,7 +205,7 @@ exports.cancelContract = async (req, res) => {
         .json({ message: 'O motivo do cancelamento deve ter no máximo 2000 caracteres.' });
     }
 
-    const existingContract = await ContractModel.findById(id);
+    const existingContract = await ContractModel.findById(id as string);
     if (!existingContract) {
       return res.status(404).json({ message: 'Contrato não encontrado.' });
     }
@@ -203,12 +213,12 @@ exports.cancelContract = async (req, res) => {
 
     let contract;
     try {
-      contract = await contractService.cancelContract(id, notes);
+      contract = await contractService.cancelContract(id as string, notes);
     } catch (error) {
-      if (error.message === 'CONTRACT_NOT_FOUND') {
+      if ((error as Error).message === 'CONTRACT_NOT_FOUND') {
         return res.status(404).json({ message: 'Contrato não encontrado.' });
       }
-      if (error.message === 'CONTRACT_ALREADY_CANCELLED') {
+      if ((error as Error).message === 'CONTRACT_ALREADY_CANCELLED') {
         return res.status(409).json({ message: 'Este contrato já está cancelado.' });
       }
       throw error;
@@ -218,10 +228,10 @@ exports.cancelContract = async (req, res) => {
       status: 'success',
       message: 'Contrato cancelado com sucesso.',
       data: {
-        id: contract.id,
-        contract_number: contract.contract_number,
-        status: contract.status,
-        notes: contract.notes,
+        id: contract?.id,
+        contract_number: contract?.contract_number,
+        status: contract?.status,
+        notes: contract?.notes,
       },
     });
   } catch (error) {
@@ -235,7 +245,7 @@ exports.cancelContract = async (req, res) => {
  * Generates a signed rental contract PDF from the lessee digital signature
  * (data URL) and registers it. Returns the contract id and the PDF URL.
  */
-exports.generateContract = async (req, res) => {
+export const generateContract = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { lessee_signature } = req.body || {};
@@ -244,7 +254,7 @@ exports.generateContract = async (req, res) => {
       return res.status(400).json({ message: 'A assinatura da locatária é obrigatória.' });
     }
 
-    const rental = await RentalModel.findById(id);
+    const rental = await RentalModel.findById(id as string);
     if (!rental) {
       return res.status(404).json({ message: 'Aluguel não encontrado.' });
     }
@@ -257,17 +267,17 @@ exports.generateContract = async (req, res) => {
         .json({ message: 'Não é possível gerar contrato de um aluguel cancelado.' });
     }
 
-    let contractId;
-    let contractNumber;
+    let contractId: string;
+    let contractNumber: string | null;
     try {
       ({ contractId, contractNumber } = await contractService.issueContract(
-        id,
-        req.user.id,
+        id as string,
+        req.user!.id,
         lessee_signature,
         getAuditMetadata(req),
       ));
     } catch (error) {
-      if (error.message === 'INVALID_SIGNATURE') {
+      if ((error as Error).message === 'INVALID_SIGNATURE') {
         return res
           .status(400)
           .json({ message: 'Assinatura inválida. Capture a assinatura novamente.' });
@@ -275,7 +285,7 @@ exports.generateContract = async (req, res) => {
       throw error;
     }
 
-    triggerAutomaticDelivery(contractId, req.user.id);
+    triggerAutomaticDelivery(contractId, req.user!.id);
 
     res.status(201).json({
       status: 'success',
@@ -296,11 +306,11 @@ exports.generateContract = async (req, res) => {
  * GET /api/rentals/:id/contract
  * Returns the most recent signed contract metadata for a rental.
  */
-exports.getContractByRental = async (req, res) => {
+export const getContractByRental = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
 
-    const rental = await RentalModel.findById(id);
+    const rental = await RentalModel.findById(id as string);
     if (!rental) {
       return res.status(404).json({ message: 'Aluguel não encontrado.' });
     }
@@ -308,7 +318,7 @@ exports.getContractByRental = async (req, res) => {
       return denyStoreAccess(res);
     }
 
-    const contracts = await ContractModel.findByRentalId(id);
+    const contracts = await ContractModel.findByRentalId(id as string);
     if (contracts.length === 0) {
       return res.status(404).json({ message: 'Nenhum contrato gerado para este aluguel.' });
     }
@@ -348,11 +358,11 @@ exports.getContractByRental = async (req, res) => {
  * GET /api/rentals/:id/contract/pdf
  * Re-renders the PDF of the most recent contract of a rental.
  */
-exports.getContractPdfByRental = async (req, res) => {
+export const getContractPdfByRental = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
 
-    const rental = await RentalModel.findById(id);
+    const rental = await RentalModel.findById(id as string);
     if (!rental) {
       return res.status(404).json({ message: 'Aluguel não encontrado.' });
     }
@@ -360,12 +370,12 @@ exports.getContractPdfByRental = async (req, res) => {
       return denyStoreAccess(res);
     }
 
-    const contracts = await ContractModel.findByRentalId(id);
+    const contracts = await ContractModel.findByRentalId(id as string);
     if (contracts.length === 0) {
       return res.status(404).json({ message: 'Nenhum contrato gerado para este aluguel.' });
     }
 
-    const contract = contracts[0];
+    const contract = contracts[0] as Contract;
     const pdfBuffer = await contractService.getContractPdfBuffer(contract.id);
 
     res.set({
@@ -383,21 +393,21 @@ exports.getContractPdfByRental = async (req, res) => {
  * GET /api/contracts/:id/pdf
  * Re-renders the signed contract PDF and returns it for download/printing.
  */
-exports.getContractPdf = async (req, res) => {
+export const getContractPdf = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
 
-    const contract = await ContractModel.findById(id);
+    const contract = await ContractModel.findById(id as string);
     if (!contract) {
       return res.status(404).json({ message: 'Contrato não encontrado.' });
     }
     if (!(await contractBelongsToUserStore(req, res, contract))) return;
 
-    const pdfBuffer = await contractService.getContractPdfBuffer(id);
+    const pdfBuffer = await contractService.getContractPdfBuffer(id as string);
 
     res.set({
       'Content-Type': 'application/pdf',
-      'Content-Disposition': `inline; filename="contrato_${id.slice(0, 8)}.pdf"`,
+      'Content-Disposition': `inline; filename="contrato_${(id as string).slice(0, 8)}.pdf"`,
     });
     res.status(200).send(pdfBuffer);
   } catch (error) {
@@ -410,7 +420,7 @@ exports.getContractPdf = async (req, res) => {
  * POST /api/contracts/:id/send-email
  * Sends the signed contract PDF to the given e-mail address.
  */
-exports.sendContractEmail = async (req, res) => {
+export const sendContractEmail = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { email } = req.body || {};
@@ -419,13 +429,17 @@ exports.sendContractEmail = async (req, res) => {
       return res.status(400).json({ message: 'O e-mail do cliente é obrigatório.' });
     }
 
-    const contract = await ContractModel.findById(id);
+    const contract = await ContractModel.findById(id as string);
     if (!contract) {
       return res.status(404).json({ message: 'Contrato não encontrado.' });
     }
     if (!(await contractBelongsToUserStore(req, res, contract))) return;
 
-    const { deliveryStatus } = await contractService.sendContractEmail(id, email, req.user.id);
+    const { deliveryStatus } = await contractService.sendContractEmail(
+      id as string,
+      email,
+      req.user!.id,
+    );
 
     if (deliveryStatus !== 'sent') {
       return res.status(502).json({
@@ -451,7 +465,7 @@ exports.sendContractEmail = async (req, res) => {
  * Sends the unsigned contract preview PDF to the given WhatsApp number so the
  * customer can read it before signing on the tablet.
  */
-exports.sendContractPreviewWhatsApp = async (req, res) => {
+export const sendContractPreviewWhatsApp = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { phone } = req.body || {};
@@ -460,7 +474,7 @@ exports.sendContractPreviewWhatsApp = async (req, res) => {
       return res.status(400).json({ message: 'O telefone do cliente é obrigatório.' });
     }
 
-    const rental = await RentalModel.findById(id);
+    const rental = await RentalModel.findById(id as string);
     if (!rental) {
       return res.status(404).json({ message: 'Aluguel não encontrado.' });
     }
@@ -474,9 +488,9 @@ exports.sendContractPreviewWhatsApp = async (req, res) => {
     }
 
     const { deliveryStatus } = await contractService.sendContractPreviewWhatsApp(
-      id,
+      id as string,
       phone,
-      req.user.id,
+      req.user!.id,
     );
 
     res.status(200).json({
@@ -499,11 +513,11 @@ exports.sendContractPreviewWhatsApp = async (req, res) => {
  * GET /api/rentals/:id/contract/preview/pdf
  * Renders the unsigned contract preview PDF for download/printing.
  */
-exports.getContractPreviewPdfByRental = async (req, res) => {
+export const getContractPreviewPdfByRental = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
 
-    const rental = await RentalModel.findById(id);
+    const rental = await RentalModel.findById(id as string);
     if (!rental) {
       return res.status(404).json({ message: 'Aluguel não encontrado.' });
     }
@@ -511,18 +525,21 @@ exports.getContractPreviewPdfByRental = async (req, res) => {
       return denyStoreAccess(res);
     }
 
-    const pdfBuffer = await contractService.getContractPreviewPdfBuffer(id, req.user.id);
+    const pdfBuffer = await contractService.getContractPreviewPdfBuffer(
+      id as string,
+      req.user!.id,
+    );
 
     res.set({
       'Content-Type': 'application/pdf',
-      'Content-Disposition': `inline; filename="previa_contrato_${id.slice(0, 8)}.pdf"`,
+      'Content-Disposition': `inline; filename="previa_contrato_${(id as string).slice(0, 8)}.pdf"`,
     });
     res.status(200).send(pdfBuffer);
   } catch (error) {
-    if (error.message === 'RENTAL_NOT_FOUND') {
+    if ((error as Error).message === 'RENTAL_NOT_FOUND') {
       return res.status(404).json({ message: 'Aluguel não encontrado.' });
     }
-    if (error.message === 'RENTAL_CANCELLED') {
+    if ((error as Error).message === 'RENTAL_CANCELLED') {
       return res
         .status(422)
         .json({ message: 'Não é possível gerar a prévia de um aluguel cancelado.' });
@@ -537,7 +554,7 @@ exports.getContractPreviewPdfByRental = async (req, res) => {
  * Sends the unsigned contract preview PDF to the given e-mail address so the
  * customer can read it before signing on the tablet.
  */
-exports.sendContractPreviewEmail = async (req, res) => {
+export const sendContractPreviewEmail = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { email } = req.body || {};
@@ -546,7 +563,7 @@ exports.sendContractPreviewEmail = async (req, res) => {
       return res.status(400).json({ message: 'O e-mail do cliente é obrigatório.' });
     }
 
-    const rental = await RentalModel.findById(id);
+    const rental = await RentalModel.findById(id as string);
     if (!rental) {
       return res.status(404).json({ message: 'Aluguel não encontrado.' });
     }
@@ -560,9 +577,9 @@ exports.sendContractPreviewEmail = async (req, res) => {
     }
 
     const { deliveryStatus } = await contractService.sendContractPreviewEmail(
-      id,
+      id as string,
       email,
-      req.user.id,
+      req.user!.id,
     );
 
     res.status(200).json({
@@ -585,7 +602,7 @@ exports.sendContractPreviewEmail = async (req, res) => {
  * POST /api/contracts/:id/send-whatsapp
  * Sends the signed contract PDF to the given WhatsApp number.
  */
-exports.sendContractWhatsApp = async (req, res) => {
+export const sendContractWhatsApp = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { phone } = req.body || {};
@@ -594,13 +611,17 @@ exports.sendContractWhatsApp = async (req, res) => {
       return res.status(400).json({ message: 'O telefone do cliente é obrigatório.' });
     }
 
-    const contract = await ContractModel.findById(id);
+    const contract = await ContractModel.findById(id as string);
     if (!contract) {
       return res.status(404).json({ message: 'Contrato não encontrado.' });
     }
     if (!(await contractBelongsToUserStore(req, res, contract))) return;
 
-    const { deliveryStatus } = await contractService.sendContractWhatsApp(id, phone, req.user.id);
+    const { deliveryStatus } = await contractService.sendContractWhatsApp(
+      id as string,
+      phone,
+      req.user!.id,
+    );
 
     res.status(200).json({
       status: deliveryStatus === 'sent' ? 'success' : 'error',

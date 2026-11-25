@@ -1,12 +1,14 @@
-const Collection = require('../models/CollectionModel');
+import type { Request, Response } from 'express';
 
-exports.getAllCollections = async (req, res) => {
+import Collection from '../models/CollectionModel';
+
+export const getAllCollections = async (req: Request, res: Response) => {
   try {
-    const filters = {};
-    if (req.user.storeId) {
-      filters.store_id = req.user.storeId;
+    const filters: { store_id?: string; is_active?: boolean; slug?: string } = {};
+    if (req.user!.storeId) {
+      filters.store_id = req.user!.storeId;
     } else if (req.query.store_id) {
-      filters.store_id = req.query.store_id;
+      filters.store_id = req.query.store_id as string;
     }
 
     if (req.query.is_active !== undefined) {
@@ -14,7 +16,7 @@ exports.getAllCollections = async (req, res) => {
     }
 
     if (req.query.slug) {
-      filters.slug = req.query.slug;
+      filters.slug = req.query.slug as string;
     }
 
     const collections = await Collection.findAll(filters);
@@ -25,16 +27,16 @@ exports.getAllCollections = async (req, res) => {
   }
 };
 
-exports.getCollectionById = async (req, res) => {
+export const getCollectionById = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const collection = await Collection.findById(id);
+    const collection = await Collection.findById(id as string);
 
     if (!collection) {
       return res.status(404).json({ status: 'error', message: 'Coleção não encontrada.' });
     }
 
-    if (req.user.storeId && collection.store_id !== req.user.storeId) {
+    if (req.user!.storeId && collection.store_id !== req.user!.storeId) {
       return res.status(403).json({ status: 'error', message: 'Acesso negado a esta coleção.' });
     }
 
@@ -45,16 +47,16 @@ exports.getCollectionById = async (req, res) => {
   }
 };
 
-exports.getCollectionBySlug = async (req, res) => {
+export const getCollectionBySlug = async (req: Request, res: Response) => {
   try {
     const { slug } = req.params;
-    const storeId = req.user.storeId || req.query.store_id;
+    const storeId = req.user!.storeId || (req.query.store_id as string | undefined);
 
     if (!storeId) {
       return res.status(400).json({ status: 'error', message: 'Loja não identificada.' });
     }
 
-    const collection = await Collection.findBySlug(slug, storeId);
+    const collection = await Collection.findBySlug(slug as string, storeId);
 
     if (!collection) {
       return res.status(404).json({ status: 'error', message: 'Coleção não encontrada.' });
@@ -67,7 +69,7 @@ exports.getCollectionBySlug = async (req, res) => {
   }
 };
 
-exports.createCollection = async (req, res) => {
+export const createCollection = async (req: Request, res: Response) => {
   try {
     const {
       store_id,
@@ -85,8 +87,8 @@ exports.createCollection = async (req, res) => {
       return res.status(400).json({ status: 'error', message: 'Nome e slug são obrigatórios.' });
     }
 
-    let finalStoreId;
-    const isAdmin = req.user.role === 'admin' || req.user.role === 'owner';
+    let finalStoreId: string | null | undefined;
+    const isAdmin = req.user!.role === 'admin' || req.user!.role === 'owner';
 
     if (isAdmin) {
       if (!store_id) {
@@ -96,10 +98,10 @@ exports.createCollection = async (req, res) => {
       }
       finalStoreId = store_id;
     } else {
-      finalStoreId = req.user.storeId;
+      finalStoreId = req.user!.storeId;
     }
 
-    const exists = await Collection.slugExists(slug, finalStoreId);
+    const exists = await Collection.slugExists(slug, finalStoreId as string);
     if (exists) {
       return res
         .status(400)
@@ -107,7 +109,7 @@ exports.createCollection = async (req, res) => {
     }
 
     const newCollectionId = await Collection.create({
-      store_id: finalStoreId,
+      store_id: finalStoreId as string,
       name,
       slug,
       description,
@@ -129,19 +131,23 @@ exports.createCollection = async (req, res) => {
   }
 };
 
-exports.updateCollection = async (req, res) => {
+export const updateCollection = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
 
-    const existingCollection = await Collection.findById(id);
+    const existingCollection = await Collection.findById(id as string);
     if (!existingCollection) return res.status(404).json({ message: 'Coleção não encontrada.' });
 
-    if (req.user.storeId && existingCollection.store_id !== req.user.storeId) {
+    if (req.user!.storeId && existingCollection.store_id !== req.user!.storeId) {
       return res.status(403).json({ message: 'Você não tem permissão para editar esta coleção.' });
     }
 
     if (req.body.slug && req.body.slug !== existingCollection.slug) {
-      const exists = await Collection.slugExists(req.body.slug, existingCollection.store_id, id);
+      const exists = await Collection.slugExists(
+        req.body.slug,
+        existingCollection.store_id,
+        id as string,
+      );
       if (exists) {
         return res
           .status(400)
@@ -149,7 +155,7 @@ exports.updateCollection = async (req, res) => {
       }
     }
 
-    await Collection.update(id, req.body);
+    await Collection.update(id as string, req.body);
 
     res.status(200).json({ status: 'success', message: 'Coleção atualizada com sucesso.' });
   } catch (error) {
@@ -158,18 +164,18 @@ exports.updateCollection = async (req, res) => {
   }
 };
 
-exports.deleteCollection = async (req, res) => {
+export const deleteCollection = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
 
-    const existingCollection = await Collection.findById(id);
+    const existingCollection = await Collection.findById(id as string);
     if (!existingCollection) return res.status(404).json({ message: 'Coleção não encontrada.' });
 
-    if (req.user.storeId && existingCollection.store_id !== req.user.storeId) {
+    if (req.user!.storeId && existingCollection.store_id !== req.user!.storeId) {
       return res.status(403).json({ message: 'Você não tem permissão para excluir esta coleção.' });
     }
 
-    await Collection.delete(id);
+    await Collection.delete(id as string);
 
     res.status(200).json({ status: 'success', message: 'Coleção removida com sucesso.' });
   } catch (error) {

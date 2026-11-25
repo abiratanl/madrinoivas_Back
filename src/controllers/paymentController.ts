@@ -1,11 +1,13 @@
-const Payment = require('../models/PaymentModel');
-const Rental = require('../models/RentalModel'); // Used to validate that the rental exists
-const { canAccessStore } = require('../middlewares/storeScopeMiddleware');
+import type { Request, Response } from 'express';
+
+import { canAccessStore } from '../middlewares/storeScopeMiddleware';
+import Payment from '../models/PaymentModel';
+import Rental from '../models/RentalModel'; // Used to validate that the rental exists
 
 const PAYMENT_TYPES = ['entry', 'installment', 'spontaneous', 'pickup_balance'];
 const PAYMENT_METHODS = ['cash', 'credit_card', 'debit_card', 'pix', 'bank_transfer'];
 
-exports.createPayment = async (req, res) => {
+export const createPayment = async (req: Request, res: Response) => {
   try {
     const { rental_id, installment_id, amount, payment_method, type, notes } = req.body;
 
@@ -40,7 +42,7 @@ exports.createPayment = async (req, res) => {
     // Business rule: amount cannot exceed the rental's remaining balance.
     // total_amount already includes the penalty fee (items - discount + penalty).
     const totalPaid = await Payment.getTotalPaidByRentalId(rental_id);
-    const remainingBalance = parseFloat(rental.total_amount) - totalPaid;
+    const remainingBalance = parseFloat(String(rental.total_amount)) - totalPaid;
     if (numericAmount > remainingBalance + 0.01) {
       return res.status(400).json({
         message: `O valor informado excede o saldo devedor do aluguel (R$ ${remainingBalance.toFixed(2)}).`,
@@ -61,7 +63,7 @@ exports.createPayment = async (req, res) => {
     const payment = await Payment.create({
       rental_id,
       installment_id: installment_id || null,
-      user_id: req.user.id,
+      user_id: req.user!.id,
       amount: numericAmount,
       payment_method,
       // Default: linked installment implies an installment payment, otherwise spontaneous
@@ -76,17 +78,17 @@ exports.createPayment = async (req, res) => {
   }
 };
 
-exports.getPaymentsByRental = async (req, res) => {
+export const getPaymentsByRental = async (req: Request, res: Response) => {
   try {
     const { rentalId } = req.params;
-    const rental = await Rental.findById(rentalId);
+    const rental = await Rental.findById(rentalId as string);
     if (!rental) {
       return res.status(404).json({ message: 'Aluguel não encontrado.' });
     }
     if (!canAccessStore(req.user, rental.store_id)) {
       return res.status(403).json({ message: 'Acesso negado a pagamentos de outra loja.' });
     }
-    const payments = await Payment.findByRentalId(rentalId);
+    const payments = await Payment.findByRentalId(rentalId as string);
     res.status(200).json({ status: 'success', data: payments });
   } catch (error) {
     console.error(error);
@@ -94,12 +96,12 @@ exports.getPaymentsByRental = async (req, res) => {
   }
 };
 
-exports.updatePayment = async (req, res) => {
+export const updatePayment = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { amount, payment_method, type, installment_id, notes } = req.body;
 
-    const payment = await Payment.findById(id);
+    const payment = await Payment.findById(id as string);
     if (!payment) {
       return res.status(404).json({ message: 'Pagamento não encontrado.' });
     }
@@ -118,7 +120,7 @@ exports.updatePayment = async (req, res) => {
     }
 
     // Validate only the provided fields
-    let numericAmount;
+    let numericAmount: number | undefined;
     if (amount !== undefined) {
       numericAmount = parseFloat(amount);
       if (Number.isNaN(numericAmount) || numericAmount <= 0) {
@@ -140,7 +142,7 @@ exports.updatePayment = async (req, res) => {
     if (numericAmount !== undefined) {
       const totalPaid = await Payment.getTotalPaidByRentalId(payment.rental_id);
       const remainingBalance =
-        parseFloat(rental.total_amount) - (totalPaid - parseFloat(payment.amount));
+        parseFloat(String(rental.total_amount)) - (totalPaid - parseFloat(String(payment.amount)));
       if (numericAmount > remainingBalance + 0.01) {
         return res.status(400).json({
           message: `O valor informado excede o saldo devedor do aluguel (R$ ${remainingBalance.toFixed(2)}).`,
@@ -164,14 +166,20 @@ exports.updatePayment = async (req, res) => {
       }
     }
 
-    const data = {};
+    const data: {
+      amount?: number;
+      payment_method?: string;
+      type?: string;
+      installment_id?: string | null;
+      notes?: string | null;
+    } = {};
     if (numericAmount !== undefined) data.amount = numericAmount;
     if (payment_method !== undefined) data.payment_method = payment_method;
     if (type !== undefined) data.type = type;
     if (installment_id !== undefined) data.installment_id = installment_id;
     if (notes !== undefined) data.notes = notes;
 
-    const updated = await Payment.update(id, data, payment);
+    const updated = await Payment.update(id as string, data, payment);
 
     res.status(200).json({ status: 'success', data: updated });
   } catch (error) {
@@ -180,7 +188,7 @@ exports.updatePayment = async (req, res) => {
   }
 };
 
-exports.cancelPayment = async (req, res) => {
+export const cancelPayment = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { reason } = req.body;
@@ -189,7 +197,7 @@ exports.cancelPayment = async (req, res) => {
       return res.status(400).json({ message: 'Informe o motivo do cancelamento.' });
     }
 
-    const payment = await Payment.findById(id);
+    const payment = await Payment.findById(id as string);
     if (!payment) {
       return res.status(404).json({ message: 'Pagamento não encontrado.' });
     }
@@ -207,11 +215,11 @@ exports.cancelPayment = async (req, res) => {
       return res.status(400).json({ message: 'Este pagamento já está cancelado.' });
     }
 
-    await Payment.cancel(id, req.user.id, String(reason).trim());
+    await Payment.cancel(id as string, req.user!.id, String(reason).trim());
 
     res.status(200).json({ status: 'success', message: 'Pagamento cancelado com sucesso.' });
   } catch (error) {
-    if (error.message === 'PAYMENT_ALREADY_CANCELLED') {
+    if ((error as Error).message === 'PAYMENT_ALREADY_CANCELLED') {
       return res.status(400).json({ message: 'Este pagamento já está cancelado.' });
     }
     console.error('Error cancelling payment:', error);

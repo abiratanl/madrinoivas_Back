@@ -1,18 +1,24 @@
-const { Prisma } = require('@prisma/client');
-const prisma = require('../config/prisma');
+import { Prisma } from '@prisma/client';
+import type { Request, Response } from 'express';
+
+import prisma from '../config/prisma';
 
 const RENTAL_STATUSES = ['budget', 'reserved', 'picked_up', 'returned', 'late', 'cancelled'];
 const REVENUE_MONTHS = 6;
-const DEFAULT_PERIOD = 'all';
+const DEFAULT_PERIOD: PeriodKey = 'all';
 
-const PERIOD_START_SQL = {
+type PeriodKey = 'all' | 'current_month' | 'last_3_months' | 'last_6_months' | 'current_year';
+
+type RawRow = Record<string, any>;
+
+const PERIOD_START_SQL: Record<string, string> = {
   current_month: "DATE_TRUNC('month', CURRENT_DATE)",
   last_3_months: "DATE_TRUNC('month', CURRENT_DATE - INTERVAL '2 months')",
   last_6_months: "DATE_TRUNC('month', CURRENT_DATE - INTERVAL '5 months')",
   current_year: "DATE_TRUNC('year', CURRENT_DATE)",
 };
 
-const PERIOD_MONTHS = {
+const PERIOD_MONTHS: Record<string, number> = {
   current_month: 1,
   last_3_months: 3,
   last_6_months: 6,
@@ -20,7 +26,7 @@ const PERIOD_MONTHS = {
   all: REVENUE_MONTHS,
 };
 
-const PERIOD_COMPARISON = {
+const PERIOD_COMPARISON: Record<string, { previousStart: string; previousEnd: string }> = {
   current_month: {
     previousStart: "DATE_TRUNC('month', CURRENT_DATE - INTERVAL '1 month')",
     previousEnd: "DATE_TRUNC('month', CURRENT_DATE)",
@@ -39,18 +45,21 @@ const PERIOD_COMPARISON = {
   },
 };
 
-const toNumber = (value) => {
+const toNumber = (value: unknown): number => {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : 0;
 };
 
-const toBoolean = (value) => value === true || value === 1 || value === '1';
+const toBoolean = (value: unknown): boolean => value === true || value === 1 || value === '1';
 
-const roundTwo = (value) => Math.round(value * 100) / 100;
+const roundTwo = (value: number): number => Math.round(value * 100) / 100;
 
-const normalizePeriod = (period) => {
-  if (period === 'all' || Object.prototype.hasOwnProperty.call(PERIOD_START_SQL, period)) {
-    return period;
+const normalizePeriod = (period: unknown): PeriodKey => {
+  if (
+    period === 'all' ||
+    (typeof period === 'string' && Object.prototype.hasOwnProperty.call(PERIOD_START_SQL, period))
+  ) {
+    return period as PeriodKey;
   }
 
   return DEFAULT_PERIOD;
@@ -58,19 +67,20 @@ const normalizePeriod = (period) => {
 
 // All fragments built here come from hardcoded maps/columns, never from user
 // input, so Prisma.raw is safe (values are still sent as parameters).
-const buildPeriodFilter = (column, period) => {
+const buildPeriodFilter = (column: string, period: string): Prisma.Sql => {
   const startExpression = PERIOD_START_SQL[normalizePeriod(period)];
   return startExpression ? Prisma.raw(`AND ${column} >= ${startExpression}`) : Prisma.empty;
 };
 
-const buildStoreFilter = (column, storeId) =>
+const buildStoreFilter = (column: string, storeId: string | null): Prisma.Sql =>
   storeId ? Prisma.sql`AND ${Prisma.raw(column)} = ${storeId}` : Prisma.empty;
 
-const getPeriodMonths = (period) => PERIOD_MONTHS[normalizePeriod(period)] || REVENUE_MONTHS;
+const getPeriodMonths = (period: string): number =>
+  PERIOD_MONTHS[normalizePeriod(period)] || REVENUE_MONTHS;
 
-const lastMonthKeys = (months = REVENUE_MONTHS) => {
+const lastMonthKeys = (months = REVENUE_MONTHS): string[] => {
   const now = new Date();
-  const keys = [];
+  const keys: string[] = [];
 
   for (let offset = months - 1; offset >= 0; offset -= 1) {
     const date = new Date(now.getFullYear(), now.getMonth() - offset, 1);
@@ -81,9 +91,9 @@ const lastMonthKeys = (months = REVENUE_MONTHS) => {
   return keys;
 };
 
-const nextMonthKeys = (months = 6) => {
+const nextMonthKeys = (months = 6): string[] => {
   const now = new Date();
-  const keys = [];
+  const keys: string[] = [];
 
   for (let offset = 0; offset < months; offset += 1) {
     const date = new Date(now.getFullYear(), now.getMonth() + offset, 1);
@@ -94,7 +104,7 @@ const nextMonthKeys = (months = 6) => {
   return keys;
 };
 
-const formatStatusBreakdown = (rows) => {
+const formatStatusBreakdown = (rows: RawRow[]) => {
   const counts = new Map(rows.map((row) => [row.status, toNumber(row.count)]));
 
   return RENTAL_STATUSES.map((status) => ({
@@ -103,7 +113,7 @@ const formatStatusBreakdown = (rows) => {
   }));
 };
 
-const formatRevenueByMonth = (rows, months = REVENUE_MONTHS) => {
+const formatRevenueByMonth = (rows: RawRow[], months = REVENUE_MONTHS) => {
   const revenueByMonth = new Map(rows.map((row) => [row.month, toNumber(row.revenue)]));
 
   return lastMonthKeys(months).map((month) => ({
@@ -112,7 +122,7 @@ const formatRevenueByMonth = (rows, months = REVENUE_MONTHS) => {
   }));
 };
 
-const getRevenueTotals = async (storeId, period) => {
+const getRevenueTotals = async (storeId: string | null, period: string) => {
   const normalizedPeriod = normalizePeriod(period);
   const comparisonRange = PERIOD_COMPARISON[normalizedPeriod];
   const storeFilter = buildStoreFilter('r.store_id', storeId);
@@ -133,7 +143,7 @@ const getRevenueTotals = async (storeId, period) => {
     : Prisma.raw(`,
        NULL AS previous`);
 
-  const rows = await prisma.$queryRaw`
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT
       COALESCE(SUM(p.amount), 0) AS total,
       COALESCE(
@@ -167,11 +177,11 @@ const getRevenueTotals = async (storeId, period) => {
   };
 };
 
-const getRentalCounts = async (storeId, period) => {
+const getRentalCounts = async (storeId: string | null, period: string) => {
   const storeFilter = buildStoreFilter('store_id', storeId);
   const periodFilter = buildPeriodFilter('created_at', period);
 
-  const rows = await prisma.$queryRaw`
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT
       COUNT(*) FILTER (WHERE status NOT IN ('budget', 'cancelled')) AS total,
       COUNT(*) FILTER (WHERE status IN ('reserved', 'picked_up', 'late')) AS active,
@@ -195,11 +205,11 @@ const getRentalCounts = async (storeId, period) => {
   };
 };
 
-const getRentalStatusBreakdown = async (storeId, period) => {
+const getRentalStatusBreakdown = async (storeId: string | null, period: string) => {
   const storeFilter = buildStoreFilter('store_id', storeId);
   const periodFilter = buildPeriodFilter('created_at', period);
 
-  const rows = await prisma.$queryRaw`
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT status, COUNT(*) AS count
     FROM rentals
     WHERE TRUE ${storeFilter} ${periodFilter}
@@ -209,11 +219,11 @@ const getRentalStatusBreakdown = async (storeId, period) => {
   return formatStatusBreakdown(rows);
 };
 
-const getPendingReceivables = async (storeId, period) => {
+const getPendingReceivables = async (storeId: string | null, period: string): Promise<number> => {
   const storeFilter = buildStoreFilter('r.store_id', storeId);
   const periodFilter = buildPeriodFilter('r.created_at', period);
 
-  const rows = await prisma.$queryRaw`
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT
       COALESCE(SUM(GREATEST(r.total_amount - COALESCE(paid.total_paid, 0), 0)), 0) AS pending
     FROM rentals r
@@ -229,11 +239,11 @@ const getPendingReceivables = async (storeId, period) => {
   return toNumber(rows[0]?.pending);
 };
 
-const getOverdueReceivables = async (storeId, period) => {
+const getOverdueReceivables = async (storeId: string | null, period: string) => {
   const storeFilter = buildStoreFilter('r.store_id', storeId);
   const periodFilter = buildPeriodFilter('r.created_at', period);
 
-  const rows = await prisma.$queryRaw`
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT
       COALESCE(SUM(GREATEST(i.value - i.amount_paid, 0)), 0) AS overdue_amount,
       COUNT(*) AS overdue_installments
@@ -250,10 +260,10 @@ const getOverdueReceivables = async (storeId, period) => {
   };
 };
 
-const getReceivablesForecast = async (storeId, months = 6) => {
+const getReceivablesForecast = async (storeId: string | null, months = 6) => {
   const storeFilter = buildStoreFilter('r.store_id', storeId);
 
-  const rows = await prisma.$queryRaw`
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT
       TO_CHAR(i.due_date, 'YYYY-MM') AS month,
       COUNT(*) AS count,
@@ -286,11 +296,11 @@ const getReceivablesForecast = async (storeId, months = 6) => {
   }));
 };
 
-const getRevenueByMonth = async (storeId, period) => {
+const getRevenueByMonth = async (storeId: string | null, period: string) => {
   const storeFilter = buildStoreFilter('r.store_id', storeId);
   const months = getPeriodMonths(period);
 
-  const rows = await prisma.$queryRaw`
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT
       TO_CHAR(p.paid_at, 'YYYY-MM') AS month,
       COALESCE(SUM(p.amount), 0) AS revenue
@@ -306,11 +316,11 @@ const getRevenueByMonth = async (storeId, period) => {
   return formatRevenueByMonth(rows, months);
 };
 
-const getPaymentsByMethod = async (storeId, period) => {
+const getPaymentsByMethod = async (storeId: string | null, period: string) => {
   const storeFilter = buildStoreFilter('r.store_id', storeId);
   const periodFilter = buildPeriodFilter('p.paid_at', period);
 
-  const rows = await prisma.$queryRaw`
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT
       p.payment_method,
       COUNT(*) AS count,
@@ -329,8 +339,8 @@ const getPaymentsByMethod = async (storeId, period) => {
   }));
 };
 
-const getTodayReceipts = async (storeId) => {
-  const rows = await prisma.$queryRaw`
+const getTodayReceipts = async (storeId: string) => {
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT
       p.payment_method,
       COUNT(*) AS count,
@@ -359,7 +369,7 @@ const getTodayReceipts = async (storeId) => {
 };
 
 const getStoreCounts = async () => {
-  const rows = await prisma.$queryRaw`
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT
       COUNT(*) AS total,
       COUNT(*) FILTER (WHERE is_active) AS active
@@ -372,18 +382,18 @@ const getStoreCounts = async () => {
   };
 };
 
-const getCustomerCount = async () => {
-  const rows = await prisma.$queryRaw`
+const getCustomerCount = async (): Promise<number> => {
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT COUNT(*) AS total FROM customers WHERE deleted_at IS NULL
   `;
 
   return toNumber(rows[0]?.total);
 };
 
-const getStoreCustomerCount = async (storeId, period) => {
+const getStoreCustomerCount = async (storeId: string, period: string): Promise<number> => {
   const periodFilter = buildPeriodFilter('created_at', period);
 
-  const rows = await prisma.$queryRaw`
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT COUNT(DISTINCT customer_id) AS total
     FROM rentals
     WHERE store_id = ${storeId} AND status <> 'cancelled' ${periodFilter}
@@ -392,13 +402,13 @@ const getStoreCustomerCount = async (storeId, period) => {
   return toNumber(rows[0]?.total);
 };
 
-const getProductCount = async () => {
-  const rows = await prisma.$queryRaw`SELECT COUNT(*) AS total FROM products`;
+const getProductCount = async (): Promise<number> => {
+  const rows = await prisma.$queryRaw<RawRow[]>`SELECT COUNT(*) AS total FROM products`;
   return toNumber(rows[0]?.total);
 };
 
-const getStoreProductCounts = async (storeId) => {
-  const rows = await prisma.$queryRaw`
+const getStoreProductCounts = async (storeId: string) => {
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT
       COUNT(*) AS total,
       COUNT(*) FILTER (WHERE status = 'available') AS available,
@@ -440,11 +450,11 @@ const getStoreProductCounts = async (storeId) => {
   };
 };
 
-const getStorePerformance = async (period) => {
+const getStorePerformance = async (period: string) => {
   const rentalPeriodFilter = buildPeriodFilter('r.created_at', period);
   const paymentPeriodFilter = buildPeriodFilter('p.paid_at', period);
 
-  const rows = await prisma.$queryRaw`
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT
       s.id,
       s.name,
@@ -554,11 +564,11 @@ const getStorePerformance = async (period) => {
   });
 };
 
-const getTopProducts = async (storeId, period) => {
+const getTopProducts = async (storeId: string | null, period: string) => {
   const storeFilter = buildStoreFilter('r.store_id', storeId);
   const periodFilter = buildPeriodFilter('r.created_at', period);
 
-  const rows = await prisma.$queryRaw`
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT
       p.id,
       p.code,
@@ -586,11 +596,11 @@ const getTopProducts = async (storeId, period) => {
   }));
 };
 
-const getTopCollections = async (storeId, period) => {
+const getTopCollections = async (storeId: string | null, period: string) => {
   const storeFilter = buildStoreFilter('r.store_id', storeId);
   const periodFilter = buildPeriodFilter('r.created_at', period);
 
-  const rows = await prisma.$queryRaw`
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT
       c.id,
       c.name,
@@ -617,11 +627,11 @@ const getTopCollections = async (storeId, period) => {
   }));
 };
 
-const getRecentRentals = async (storeId, period) => {
+const getRecentRentals = async (storeId: string | null, period: string) => {
   const storeFilter = storeId ? Prisma.sql`WHERE r.store_id = ${storeId}` : Prisma.sql`WHERE TRUE`;
   const periodFilter = buildPeriodFilter('r.created_at', period);
 
-  const rows = await prisma.$queryRaw`
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT
       r.id,
       r.status,
@@ -645,8 +655,8 @@ const getRecentRentals = async (storeId, period) => {
   }));
 };
 
-const getUpcomingRentals = async (storeId) => {
-  const rows = await prisma.$queryRaw`
+const getUpcomingRentals = async (storeId: string) => {
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT
       r.id,
       r.status,
@@ -678,8 +688,8 @@ const getUpcomingRentals = async (storeId) => {
   }));
 };
 
-const getTodayOperations = async (storeId) => {
-  const rows = await prisma.$queryRaw`
+const getTodayOperations = async (storeId: string) => {
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT
       operations.id,
       operations.status,
@@ -727,20 +737,20 @@ const getTodayOperations = async (storeId) => {
   }));
 };
 
-const getTransferSummary = async (storeId, period) => {
+const getTransferSummary = async (storeId: string | null, period: string) => {
   const scopeFilter = storeId
     ? Prisma.sql`AND (t.from_store_id = ${storeId} OR t.to_store_id = ${storeId})`
     : Prisma.empty;
   const periodFilter = buildPeriodFilter('t.requested_at', period);
 
   const [statusRows, routeRows] = await Promise.all([
-    prisma.$queryRaw`
+    prisma.$queryRaw<RawRow[]>`
       SELECT t.status, COUNT(*) AS count
       FROM product_transfers t
       WHERE TRUE ${scopeFilter} ${periodFilter}
       GROUP BY t.status
     `,
-    prisma.$queryRaw`
+    prisma.$queryRaw<RawRow[]>`
       SELECT
         t.from_store_id,
         sf.name AS from_store_name,
@@ -777,10 +787,10 @@ const getTransferSummary = async (storeId, period) => {
   };
 };
 
-const getInventoryInsights = async (storeId) => {
+const getInventoryInsights = async (storeId: string | null) => {
   const storeFilter = buildStoreFilter('p.store_id', storeId);
 
-  const rows = await prisma.$queryRaw`
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT
       p.id,
       p.code,
@@ -843,8 +853,8 @@ const getInventoryInsights = async (storeId) => {
   };
 };
 
-const getWeekOperations = async (storeId) => {
-  const rows = await prisma.$queryRaw`
+const getWeekOperations = async (storeId: string) => {
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT
       operations.id,
       operations.status,
@@ -909,9 +919,9 @@ const getWeekOperations = async (storeId) => {
   }));
 };
 
-const getLocalReceivables = async (storeId) => {
+const getLocalReceivables = async (storeId: string) => {
   const [summaryRows, itemRows] = await Promise.all([
-    prisma.$queryRaw`
+    prisma.$queryRaw<RawRow[]>`
       SELECT
         COALESCE(
           SUM(
@@ -939,7 +949,7 @@ const getLocalReceivables = async (storeId) => {
         AND r.status <> 'cancelled'
         AND i.status IN ('pending', 'partially_paid', 'overdue')
     `,
-    prisma.$queryRaw`
+    prisma.$queryRaw<RawRow[]>`
       SELECT
         i.id,
         i.rental_id,
@@ -967,7 +977,7 @@ const getLocalReceivables = async (storeId) => {
     `,
   ]);
 
-  const summary = summaryRows[0] || {};
+  const summary: RawRow = summaryRows[0] || {};
 
   return {
     overdue_total: toNumber(summary.overdue_total),
@@ -984,10 +994,10 @@ const getLocalReceivables = async (storeId) => {
   };
 };
 
-const getLocalTransfers = async (storeId, period) => {
+const getLocalTransfers = async (storeId: string, period: string) => {
   const periodFilter = buildPeriodFilter('t.requested_at', period);
   const [transferRows, completedRows] = await Promise.all([
-    prisma.$queryRaw`
+    prisma.$queryRaw<RawRow[]>`
       SELECT
         t.id,
         t.product_id,
@@ -1010,7 +1020,7 @@ const getLocalTransfers = async (storeId, period) => {
         AND (t.to_store_id = ${storeId} OR t.from_store_id = ${storeId})
       ORDER BY t.requested_at DESC
     `,
-    prisma.$queryRaw`
+    prisma.$queryRaw<RawRow[]>`
       SELECT COUNT(*) AS total
       FROM product_transfers t
       WHERE t.status = 'completed'
@@ -1031,8 +1041,8 @@ const getLocalTransfers = async (storeId, period) => {
   };
 };
 
-const getMaintenanceProducts = async (storeId) => {
-  const rows = await prisma.$queryRaw`
+const getMaintenanceProducts = async (storeId: string) => {
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT
       p.id,
       p.code,
@@ -1056,8 +1066,8 @@ const getMaintenanceProducts = async (storeId) => {
   };
 };
 
-const getStore = async (storeId) => {
-  const rows = await prisma.$queryRaw`
+const getStore = async (storeId: string) => {
+  const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT
       s.id,
       s.name,
@@ -1091,11 +1101,11 @@ const getStore = async (storeId) => {
   };
 };
 
-const getLateRentals = (statusBreakdown) => {
+const getLateRentals = (statusBreakdown: Array<{ status: string; count: number }>): number => {
   return statusBreakdown.find((item) => item.status === 'late')?.count || 0;
 };
 
-exports.getGeneralDashboard = async (req, res) => {
+export const getGeneralDashboard = async (req: Request, res: Response) => {
   try {
     const period = normalizePeriod(req.query?.period);
 
@@ -1188,7 +1198,7 @@ exports.getGeneralDashboard = async (req, res) => {
   }
 };
 
-exports.getLocalDashboard = async (req, res) => {
+export const getLocalDashboard = async (req: Request, res: Response) => {
   try {
     const { storeId } = req.params;
     const period = normalizePeriod(req.query?.period);
@@ -1201,7 +1211,7 @@ exports.getLocalDashboard = async (req, res) => {
       });
     }
 
-    const store = await getStore(storeId);
+    const store = await getStore(storeId as string);
 
     if (!store) {
       return res.status(404).json({
@@ -1230,24 +1240,24 @@ exports.getLocalDashboard = async (req, res) => {
       transfers,
       maintenance,
     ] = await Promise.all([
-      getRevenueTotals(storeId, period),
-      getRentalCounts(storeId, period),
-      getPendingReceivables(storeId, period),
-      getOverdueReceivables(storeId, period),
-      getRentalStatusBreakdown(storeId, period),
-      getRevenueByMonth(storeId, period),
-      getPaymentsByMethod(storeId, period),
-      getStoreCustomerCount(storeId, period),
-      getStoreProductCounts(storeId),
-      getTopProducts(storeId, period),
-      getRecentRentals(storeId, period),
-      getUpcomingRentals(storeId),
-      getTodayOperations(storeId),
-      getWeekOperations(storeId),
-      getTodayReceipts(storeId),
-      getLocalReceivables(storeId),
-      getLocalTransfers(storeId, period),
-      getMaintenanceProducts(storeId),
+      getRevenueTotals(storeId as string, period),
+      getRentalCounts(storeId as string, period),
+      getPendingReceivables(storeId as string, period),
+      getOverdueReceivables(storeId as string, period),
+      getRentalStatusBreakdown(storeId as string, period),
+      getRevenueByMonth(storeId as string, period),
+      getPaymentsByMethod(storeId as string, period),
+      getStoreCustomerCount(storeId as string, period),
+      getStoreProductCounts(storeId as string),
+      getTopProducts(storeId as string, period),
+      getRecentRentals(storeId as string, period),
+      getUpcomingRentals(storeId as string),
+      getTodayOperations(storeId as string),
+      getWeekOperations(storeId as string),
+      getTodayReceipts(storeId as string),
+      getLocalReceivables(storeId as string),
+      getLocalTransfers(storeId as string, period),
+      getMaintenanceProducts(storeId as string),
     ]);
 
     const { previous_revenue, growth_percentage, ...revenueSummary } = revenue;
@@ -1316,5 +1326,3 @@ exports.getLocalDashboard = async (req, res) => {
     });
   }
 };
-
-module.exports = exports;

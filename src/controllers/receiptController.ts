@@ -1,8 +1,10 @@
-const PaymentModel = require('../models/PaymentModel');
-const RentalModel = require('../models/RentalModel');
-const ReceiptModel = require('../models/ReceiptModel');
-const receiptService = require('../services/receiptService');
-const { canAccessStore } = require('../middlewares/storeScopeMiddleware');
+import type { Request, Response } from 'express';
+
+import { canAccessStore } from '../middlewares/storeScopeMiddleware';
+import PaymentModel from '../models/PaymentModel';
+import ReceiptModel from '../models/ReceiptModel';
+import RentalModel from '../models/RentalModel';
+import * as receiptService from '../services/receiptService';
 
 /**
  * POST /api/payments/:id/receipt
@@ -10,12 +12,12 @@ const { canAccessStore } = require('../middlewares/storeScopeMiddleware');
  * delivered via WhatsApp; with { sendWhatsApp: false } the WhatsApp step is
  * skipped and the signed PDF is returned for printing.
  */
-exports.issueReceipt = async (req, res) => {
+export const issueReceipt = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const sendWhatsApp = req.body?.sendWhatsApp !== false;
 
-    const payment = await PaymentModel.findById(id);
+    const payment = await PaymentModel.findById(id as string);
     if (!payment) {
       return res.status(404).json({ message: 'Pagamento não encontrado.' });
     }
@@ -35,8 +37,8 @@ exports.issueReceipt = async (req, res) => {
     }
 
     const { receiptId, deliveryStatus, pdfBuffer } = await receiptService.issueReceipt(
-      id,
-      req.user.id,
+      id as string,
+      req.user!.id,
       { sendWhatsApp },
     );
 
@@ -64,11 +66,11 @@ exports.issueReceipt = async (req, res) => {
  * GET /api/payments/:id/receipts
  * Lists all receipts issued for a payment.
  */
-exports.getReceiptsByPayment = async (req, res) => {
+export const getReceiptsByPayment = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
 
-    const payment = await PaymentModel.findById(id);
+    const payment = await PaymentModel.findById(id as string);
     if (!payment) {
       return res.status(404).json({ message: 'Pagamento não encontrado.' });
     }
@@ -81,7 +83,7 @@ exports.getReceiptsByPayment = async (req, res) => {
       return res.status(403).json({ message: 'Acesso negado a recibos de outra loja.' });
     }
 
-    const receipts = await ReceiptModel.findByPaymentId(id);
+    const receipts = await ReceiptModel.findByPaymentId(id as string);
     res.status(200).json({ status: 'success', data: receipts });
   } catch (error) {
     console.error('Error listing receipts:', error);

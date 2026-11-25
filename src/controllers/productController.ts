@@ -1,25 +1,33 @@
-const Product = require('../models/ProductModel');
-const {
-  isGlobalRole,
-  getUserStoreId,
-  resolveStoreId,
-  canAccessStore,
-} = require('../middlewares/storeScopeMiddleware');
+import type { Request, Response } from 'express';
 
-exports.getAllProducts = async (req, res) => {
+import {
+  canAccessStore,
+  getUserStoreId,
+  isGlobalRole,
+  resolveStoreId,
+} from '../middlewares/storeScopeMiddleware';
+import Product from '../models/ProductModel';
+
+export const getAllProducts = async (req: Request, res: Response) => {
   try {
-    const filters = {};
+    const filters: {
+      store_id?: string;
+      category_id?: string;
+      collection_id?: string;
+      status?: string;
+      is_featured?: boolean;
+    } = {};
 
     // ============================================================
     // LÓGICA DE FILTRO DE LOJA (CORRIGIDA)
     // ============================================================
 
     // 1. Busca global é exclusiva de admin/owner (visão consolidada da rede).
-    const requestedGlobal = req.query.global_search === 'true' || req.query.global_search === true;
+    const requestedGlobal = req.query.global_search === 'true';
     const isGlobal = requestedGlobal && isGlobalRole(req.user);
 
     if (!isGlobal) {
-      const storeId = resolveStoreId(req.user, req.query.store_id);
+      const storeId = resolveStoreId(req.user, req.query.store_id as string | undefined);
       if (storeId) filters.store_id = storeId;
     }
 
@@ -27,9 +35,9 @@ exports.getAllProducts = async (req, res) => {
     // OTHER FILTERS
     // ============================================================
 
-    if (req.query.category_id) filters.category_id = req.query.category_id;
-    if (req.query.collection_id) filters.collection_id = req.query.collection_id;
-    if (req.query.status) filters.status = req.query.status;
+    if (req.query.category_id) filters.category_id = req.query.category_id as string;
+    if (req.query.collection_id) filters.collection_id = req.query.collection_id as string;
+    if (req.query.status) filters.status = req.query.status as string;
 
     // Home Page filter (Featured)
     if (req.query.is_featured) filters.is_featured = req.query.is_featured === 'true';
@@ -44,12 +52,12 @@ exports.getAllProducts = async (req, res) => {
   }
 };
 
-exports.getProductById = async (req, res) => {
+export const getProductById = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
 
     // 1. Get product data
-    const product = await Product.findById(id);
+    const product = await Product.findById(id as string);
 
     if (!product) {
       return res.status(404).json({ status: 'error', message: 'Produto não encontrado.' });
@@ -60,7 +68,7 @@ exports.getProductById = async (req, res) => {
     }
 
     // 2. Get gallery images
-    const images = await Product.getImagesByProductId(id);
+    const images = await Product.getImagesByProductId(id as string);
 
     // Return product with images array
     res.status(200).json({
@@ -76,7 +84,7 @@ exports.getProductById = async (req, res) => {
   }
 };
 
-exports.createProduct = async (req, res) => {
+export const createProduct = async (req: Request, res: Response) => {
   try {
     const {
       category_id,
@@ -102,7 +110,7 @@ exports.createProduct = async (req, res) => {
     }
 
     // --- STORE PERMISSION LOGIC (CHANGE HERE) ---
-    let finalStoreId;
+    let finalStoreId: string | null | undefined;
 
     if (isGlobalRole(req.user)) {
       // Admin/owner MUST send store_id via dropdown
@@ -157,12 +165,12 @@ exports.createProduct = async (req, res) => {
   }
 };
 
-exports.updateProduct = async (req, res) => {
+export const updateProduct = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
 
     // Check existence
-    const existingProduct = await Product.findById(id);
+    const existingProduct = await Product.findById(id as string);
     if (!existingProduct) return res.status(404).json({ message: 'Produto não encontrado.' });
 
     if (!canAccessStore(req.user, existingProduct.store_id)) {
@@ -175,20 +183,22 @@ exports.updateProduct = async (req, res) => {
     }
 
     // 1. Update text data
-    await Product.update(id, data);
+    await Product.update(id as string, data);
 
     // 2. Manage images: delete removed, add new
-    const keepIds = req.body.existing_photo_ids ? JSON.parse(req.body.existing_photo_ids) : [];
+    const keepIds: string[] = req.body.existing_photo_ids
+      ? (JSON.parse(req.body.existing_photo_ids) as string[])
+      : [];
 
     // Delete from R2 and DB images not in keep list
-    await Product.deleteImages(id, keepIds);
+    await Product.deleteImages(id as string, keepIds);
 
     // Add new images (if any)
     if (req.processedImages && req.processedImages.length > 0) {
       // If there are new images, reset is_main for all existing images
       // to avoid duplicates in listing (multiple is_main = 1)
-      await Product.resetMainImage(id);
-      await Product.addImages(id, req.processedImages);
+      await Product.resetMainImage(id as string);
+      await Product.addImages(id as string, req.processedImages);
     }
 
     // Always apply main image selection (main_photo_index)
@@ -197,9 +207,9 @@ exports.updateProduct = async (req, res) => {
       (keepIds.length > 0 || (req.processedImages && req.processedImages.length > 0)) &&
       req.body.main_photo_index !== undefined
     ) {
-      const mainIndex = parseInt(req.body.main_photo_index) || 0;
+      const mainIndex = parseInt(req.body.main_photo_index, 10) || 0;
 
-      let mainImageId = null;
+      let mainImageId: string | null | undefined = null;
 
       if (mainIndex < keepIds.length) {
         // Main image is among kept existing images
@@ -208,18 +218,20 @@ exports.updateProduct = async (req, res) => {
         // Main image is among new images
         const newImageIndex = mainIndex - keepIds.length;
         if (newImageIndex >= 0 && newImageIndex < req.processedImages.length) {
-          mainImageId = req.processedImages[newImageIndex].id;
+          mainImageId = req.processedImages[newImageIndex]?.id;
         }
       }
 
+      const firstKeptId = keepIds[0];
+      const firstNewImage = req.processedImages?.[0];
       if (mainImageId) {
-        await Product.setMainImage(id, mainImageId);
-      } else if (keepIds.length > 0) {
+        await Product.setMainImage(id as string, mainImageId);
+      } else if (firstKeptId) {
         // Fallback: first kept image
-        await Product.setMainImage(id, keepIds[0]);
-      } else if (req.processedImages && req.processedImages.length > 0) {
+        await Product.setMainImage(id as string, firstKeptId);
+      } else if (firstNewImage) {
         // Fallback: first new image
-        await Product.setMainImage(id, req.processedImages[0].id);
+        await Product.setMainImage(id as string, firstNewImage.id);
       }
     }
 
@@ -230,11 +242,11 @@ exports.updateProduct = async (req, res) => {
   }
 };
 
-exports.deleteProduct = async (req, res) => {
+export const deleteProduct = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
 
-    const existingProduct = await Product.findById(id);
+    const existingProduct = await Product.findById(id as string);
     if (!existingProduct) return res.status(404).json({ message: 'Produto não encontrado.' });
 
     if (!canAccessStore(req.user, existingProduct.store_id)) {
@@ -242,7 +254,7 @@ exports.deleteProduct = async (req, res) => {
     }
 
     // Product delete triggers CASCADE on images table
-    await Product.delete(id);
+    await Product.delete(id as string);
 
     res.status(200).json({ status: 'success', message: 'Produto removido com sucesso.' });
   } catch (error) {

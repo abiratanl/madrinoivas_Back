@@ -1,19 +1,22 @@
-const crypto = require('crypto'); // Built-in Node module
-const jwt = require('jsonwebtoken');
-const bcrypt = require('bcryptjs');
-const prisma = require('../config/prisma');
-const User = require('../models/UserModel'); // Import User Model for 'create' logic
-const emailService = require('../services/emailService');
+import crypto from 'crypto'; // Built-in Node module
+
+import bcrypt from 'bcryptjs';
+import type { Request, Response } from 'express';
+import jwt from 'jsonwebtoken';
+
+import prisma from '../config/prisma';
+import User from '../models/UserModel'; // Import User Model for 'create' logic
+import * as emailService from '../services/emailService';
 
 /**
  * Helper function to generate JWT Token
  * UPDATED: Now includes 'storeId' in the payload so the frontend knows the context.
  */
-const signToken = (id, email, role, storeId) => {
+const signToken = (id: string, email: string, role: string, storeId: string | null | undefined) => {
   return jwt.sign(
     { id, email, role, storeId }, // Payload
-    process.env.JWT_SECRET,
-    { expiresIn: process.env.JWT_EXPIRES_IN || '1h' },
+    process.env.JWT_SECRET as string,
+    { expiresIn: process.env.JWT_EXPIRES_IN || '1h' } as jwt.SignOptions,
   );
 };
 
@@ -22,7 +25,7 @@ const signToken = (id, email, role, storeId) => {
  * @route   POST /api/auth/register
  * @access  Public (or Protected if creating admins)
  */
-exports.register = async (req, res) => {
+export const register = async (req: Request, res: Response) => {
   try {
     const { name, email, password, store_id, role } = req.body;
 
@@ -51,11 +54,11 @@ exports.register = async (req, res) => {
     });
   } catch (error) {
     // Handle Duplicate Email (Prisma unique constraint violation)
-    if (error.code === 'P2002') {
+    if ((error as { code?: string }).code === 'P2002') {
       return res.status(400).json({ status: 'error', message: 'Email already in use.' });
     }
     // Handle Invalid Store ID (Prisma foreign key violation)
-    if (error.code === 'P2003') {
+    if ((error as { code?: string }).code === 'P2003') {
       return res.status(400).json({ status: 'error', message: 'Invalid Store ID provided.' });
     }
     console.error('Register Error:', error);
@@ -68,7 +71,7 @@ exports.register = async (req, res) => {
  * @route   POST /api/auth/login
  * @access  Public
  */
-exports.login = async (req, res) => {
+export const login = async (req: Request, res: Response) => {
   try {
     const { email, password } = req.body;
 
@@ -139,13 +142,13 @@ exports.login = async (req, res) => {
     const token = signToken(user.id, user.email, user.role, user.store_id);
 
     // Remove password from output (security)
-    user.password = undefined;
+    const userOutput = { ...user, password: undefined };
 
     res.status(200).json({
       status: 'success',
       token,
       data: {
-        user, // This object now includes 'store_id'
+        user: userOutput, // This object now includes 'store_id'
       },
     });
   } catch (error) {
@@ -162,7 +165,7 @@ exports.login = async (req, res) => {
  * @route   POST /api/auth/forgot-password
  * @access  Public
  */
-exports.forgotPassword = async (req, res) => {
+export const forgotPassword = async (req: Request, res: Response) => {
   try {
     const { email } = req.body;
     if (!email) {
@@ -234,7 +237,7 @@ exports.forgotPassword = async (req, res) => {
  * @route   POST /api/auth/reset-password/:token
  * @access  Public
  */
-exports.resetPassword = async (req, res) => {
+export const resetPassword = async (req: Request, res: Response) => {
   try {
     // 1. Receber dados
     const { token } = req.params;
@@ -245,7 +248,7 @@ exports.resetPassword = async (req, res) => {
     }
 
     // 2. Hashear o token recebido (CRUCIAL: O banco guarda o hash, não o token puro)
-    const hashedToken = crypto.createHash('sha256').update(token).digest('hex');
+    const hashedToken = crypto.createHash('sha256').update(token as string).digest('hex');
 
     // 3. Buscar usuário (Delegamos a query para o Model)
     const user = await User.findByResetToken(hashedToken);
@@ -279,13 +282,13 @@ exports.resetPassword = async (req, res) => {
  * @route   POST /api/auth/change-password
  * @access  Private (Requires Token)
  */
-exports.changePassword = async (req, res) => {
+export const changePassword = async (req: Request, res: Response) => {
   try {
     // 1. We retrieved the current password and the new password from the body.
     const { currentPassword, newPassword } = req.body;
 
     // 2. The ID comes from the JWT Token (thanks to the 'protect' middleware).
-    const userId = req.user.id;
+    const userId = req.user!.id;
 
     if (!currentPassword || !newPassword) {
       return res.status(400).json({ message: 'Please provide current and new password.' });

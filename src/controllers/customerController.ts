@@ -1,10 +1,12 @@
-const Customer = require('../models/CustomerModel');
-const { isGlobalRole, getUserStoreId } = require('../middlewares/storeScopeMiddleware');
+import type { Request, Response } from 'express';
 
-exports.getAllCustomers = async (req, res) => {
+import { getUserStoreId, isGlobalRole } from '../middlewares/storeScopeMiddleware';
+import Customer from '../models/CustomerModel';
+
+export const getAllCustomers = async (req: Request, res: Response) => {
   try {
     const filters = {
-      search: req.query.search,
+      search: req.query.search as string | undefined,
       includeInactives: req.query.includeInactives === 'true',
     };
 
@@ -16,10 +18,10 @@ exports.getAllCustomers = async (req, res) => {
   }
 };
 
-exports.getCustomerById = async (req, res) => {
+export const getCustomerById = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const customer = await Customer.findById(id);
+    const customer = await Customer.findById(id as string);
 
     if (!customer) {
       return res.status(404).json({ status: 'error', message: 'Cliente não encontrado.' });
@@ -32,7 +34,7 @@ exports.getCustomerById = async (req, res) => {
   }
 };
 
-exports.createCustomer = async (req, res) => {
+export const createCustomer = async (req: Request, res: Response) => {
   try {
     const { name, rg, cpf, birth_date, measurements, notes, addresses, contacts, store_id } =
       req.body;
@@ -75,7 +77,7 @@ exports.createCustomer = async (req, res) => {
 
     res.status(201).json({ status: 'success', data: newCustomer });
   } catch (error) {
-    if (error.code === 'P2002') {
+    if ((error as { code?: string }).code === 'P2002') {
       return res
         .status(409)
         .json({ status: 'error', message: 'Dados duplicados (CPF ou RG já existem).' });
@@ -85,10 +87,10 @@ exports.createCustomer = async (req, res) => {
   }
 };
 
-exports.updateCustomer = async (req, res) => {
+export const updateCustomer = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const existing = await Customer.findById(id);
+    const existing = await Customer.findById(id as string);
 
     if (!existing) {
       return res.status(404).json({ message: 'Cliente não encontrado.' });
@@ -99,7 +101,7 @@ exports.updateCustomer = async (req, res) => {
       data.store_id = existing.store_id;
     }
 
-    const updated = await Customer.update(id, data);
+    const updated = await Customer.update(id as string, data);
 
     if (!updated) {
       return res.status(404).json({ message: 'Cliente não encontrado ou nada a atualizar.' });
@@ -112,16 +114,16 @@ exports.updateCustomer = async (req, res) => {
   }
 };
 
-exports.deleteCustomer = async (req, res) => {
+export const deleteCustomer = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const existing = await Customer.findById(id);
+    const existing = await Customer.findById(id as string);
 
     if (!existing) {
       return res.status(404).json({ status: 'error', message: 'Cliente não encontrado.' });
     }
 
-    const deleted = await Customer.softDelete(id);
+    const deleted = await Customer.softDelete(id as string);
 
     if (!deleted) {
       return res.status(404).json({ status: 'error', message: 'Cliente não encontrado.' });
@@ -134,10 +136,10 @@ exports.deleteCustomer = async (req, res) => {
   }
 };
 
-exports.hardDeleteCustomer = async (req, res) => {
+export const hardDeleteCustomer = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const existing = await Customer.findById(id);
+    const existing = await Customer.findById(id as string);
 
     if (!existing) {
       return res.status(404).json({
@@ -146,7 +148,7 @@ exports.hardDeleteCustomer = async (req, res) => {
       });
     }
 
-    const deleted = await Customer.hardDelete(id);
+    const deleted = await Customer.hardDelete(id as string);
 
     if (!deleted) {
       return res.status(404).json({

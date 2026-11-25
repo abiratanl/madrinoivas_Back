@@ -1,11 +1,13 @@
-const Rental = require('../models/RentalModel');
-const Product = require('../models/ProductModel'); // Opcional: para validar se produtos existem
-const {
-  isGlobalRole,
-  getUserStoreId,
-  resolveStoreId,
+import type { Request, Response } from 'express';
+
+import {
   canAccessStore,
-} = require('../middlewares/storeScopeMiddleware');
+  getUserStoreId,
+  isGlobalRole,
+  resolveStoreId,
+} from '../middlewares/storeScopeMiddleware';
+import Product from '../models/ProductModel'; // Opcional: para validar se produtos existem
+import Rental from '../models/RentalModel';
 
 /**
  * Validates the optional fitting date (prova do traje) against the rental dates.
@@ -14,7 +16,11 @@ const {
  * only, ignoring time).
  * Returns a PT-BR error message, or null when valid.
  */
-function validateFittingDate(fittingDate, startDate, createdAt) {
+function validateFittingDate(
+  fittingDate: string | Date,
+  startDate: string | Date,
+  createdAt: string | Date,
+): string | null {
   const fitting = new Date(fittingDate);
   if (Number.isNaN(fitting.getTime())) {
     return 'Data da prova inválida.';
@@ -35,7 +41,12 @@ function validateFittingDate(fittingDate, startDate, createdAt) {
   return null;
 }
 
-exports.createRental = async (req, res) => {
+interface RentalProductInput {
+  id: string;
+  quantity?: number;
+}
+
+export const createRental = async (req: Request, res: Response) => {
   try {
     const {
       customer_id,
@@ -70,7 +81,7 @@ exports.createRental = async (req, res) => {
     // 3. Preparar itens (buscar preço atual se não enviado)
     // Isso é importante: o frontend manda o ID, o backend busca o preço "oficial" do banco para segurança
     const itemsToSave = [];
-    for (const item of products) {
+    for (const item of products as RentalProductInput[]) {
       // Supondo que 'products' seja array de { id: '...', quantity: 1 }
       const productDb = await Product.findById(item.id);
 
@@ -100,7 +111,7 @@ exports.createRental = async (req, res) => {
     const result = await Rental.createTransaction({
       ...req.body,
       store_id: finalStoreId,
-      user_id: req.user.id, // Vendedor logado
+      user_id: req.user!.id, // Vendedor logado
       items: itemsToSave,
     });
 
@@ -111,9 +122,9 @@ exports.createRental = async (req, res) => {
   }
 };
 
-exports.getRentalById = async (req, res) => {
+export const getRentalById = async (req: Request, res: Response) => {
   try {
-    const rental = await Rental.findById(req.params.id);
+    const rental = await Rental.findById(req.params.id as string);
     if (!rental) return res.status(404).json({ message: 'Aluguel não encontrado' });
 
     if (!canAccessStore(req.user, rental.store_id)) {
@@ -127,12 +138,12 @@ exports.getRentalById = async (req, res) => {
   }
 };
 
-exports.getAllRentals = async (req, res) => {
+export const getAllRentals = async (req: Request, res: Response) => {
   try {
-    const filters = {};
-    const storeId = resolveStoreId(req.user, req.query.store_id);
+    const filters: { store_id?: string; status?: string } = {};
+    const storeId = resolveStoreId(req.user, req.query.store_id as string | undefined);
     if (storeId) filters.store_id = storeId;
-    if (req.query.status) filters.status = req.query.status;
+    if (req.query.status) filters.status = req.query.status as string;
 
     const rentals = await Rental.findAll(filters);
     res.status(200).json({ status: 'success', data: rentals });
@@ -142,9 +153,9 @@ exports.getAllRentals = async (req, res) => {
   }
 };
 
-exports.updateRental = async (req, res) => {
+export const updateRental = async (req: Request, res: Response) => {
   try {
-    const rental = await Rental.findById(req.params.id);
+    const rental = await Rental.findById(req.params.id as string);
     if (!rental) return res.status(404).json({ message: 'Aluguel não encontrado' });
     if (!canAccessStore(req.user, rental.store_id))
       return res.status(403).json({ message: 'Acesso negado.' });
@@ -180,7 +191,7 @@ exports.updateRental = async (req, res) => {
       const fittingError = validateFittingDate(
         req.body.fitting_date,
         effectiveStartDate,
-        rental.created_at,
+        rental.created_at as Date,
       );
       if (fittingError) return res.status(400).json({ message: fittingError });
     }
@@ -188,7 +199,7 @@ exports.updateRental = async (req, res) => {
     let itemsToSave = null;
     if (req.body.products) {
       itemsToSave = [];
-      for (const item of req.body.products) {
+      for (const item of req.body.products as RentalProductInput[]) {
         const productDb = await Product.findById(item.id);
         if (!productDb)
           return res.status(404).json({ message: `Produto ID ${item.id} não encontrado.` });
@@ -208,7 +219,7 @@ exports.updateRental = async (req, res) => {
     if (!isGlobalRole(req.user)) {
       delete data.store_id;
     }
-    await Rental.updateRental(req.params.id, data);
+    await Rental.updateRental(req.params.id as string, data);
     res.status(200).json({ status: 'success', message: 'Aluguel atualizado.' });
   } catch (error) {
     console.error(error);
@@ -216,9 +227,9 @@ exports.updateRental = async (req, res) => {
   }
 };
 
-exports.pickUpRental = async (req, res) => {
+export const pickUpRental = async (req: Request, res: Response) => {
   try {
-    const rental = await Rental.findById(req.params.id);
+    const rental = await Rental.findById(req.params.id as string);
     if (!rental) return res.status(404).json({ message: 'Aluguel não encontrado' });
     if (!canAccessStore(req.user, rental.store_id))
       return res.status(403).json({ message: 'Acesso negado.' });
@@ -227,7 +238,7 @@ exports.pickUpRental = async (req, res) => {
       return res.status(400).json({ message: 'Status do aluguel não permite retirada.' });
     }
 
-    await Rental.pickUp(req.params.id);
+    await Rental.pickUp(req.params.id as string);
     res.status(200).json({ status: 'success', message: 'Retirada confirmada. Traje em uso.' });
   } catch (error) {
     console.error(error);
@@ -235,9 +246,9 @@ exports.pickUpRental = async (req, res) => {
   }
 };
 
-exports.extendRental = async (req, res) => {
+export const extendRental = async (req: Request, res: Response) => {
   try {
-    const rental = await Rental.findById(req.params.id);
+    const rental = await Rental.findById(req.params.id as string);
     if (!rental) return res.status(404).json({ message: 'Aluguel não encontrado' });
     if (!canAccessStore(req.user, rental.store_id))
       return res.status(403).json({ message: 'Acesso negado.' });
@@ -252,7 +263,7 @@ exports.extendRental = async (req, res) => {
     if (!new_end_date)
       return res.status(400).json({ message: 'Nova data de devolução é obrigatória.' });
 
-    await Rental.extendRental(req.params.id, new_end_date, extra_amount || 0);
+    await Rental.extendRental(req.params.id as string, new_end_date, extra_amount || 0);
     res.status(200).json({ status: 'success', message: 'Aluguel prorrogado com sucesso.' });
   } catch (error) {
     console.error(error);
@@ -260,10 +271,10 @@ exports.extendRental = async (req, res) => {
   }
 };
 
-exports.returnRental = async (req, res) => {
+export const returnRental = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const rental = await Rental.findById(id);
+    const rental = await Rental.findById(id as string);
     if (!rental) return res.status(404).json({ message: 'Aluguel não encontrado' });
     if (!canAccessStore(req.user, rental.store_id))
       return res.status(403).json({ message: 'Acesso negado.' });
@@ -276,7 +287,7 @@ exports.returnRental = async (req, res) => {
     // Opção de tornar produtos disponíveis imediatamente
     const makeAvailable = req.body.makeAvailable === true;
 
-    const result = await Rental.returnRental(id, penaltyFee, makeAvailable);
+    const result = await Rental.returnRental(id as string, penaltyFee, makeAvailable);
     const message = makeAvailable
       ? 'Devolução registrada. Produtos disponíveis para novo aluguel.'
       : 'Devolução registrada. Produtos enviados para lavanderia.';
@@ -291,10 +302,10 @@ exports.returnRental = async (req, res) => {
   }
 };
 
-exports.cancelRental = async (req, res) => {
+export const cancelRental = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const rental = await Rental.findById(id);
+    const rental = await Rental.findById(id as string);
 
     if (!rental) return res.status(404).json({ message: 'Aluguel não encontrado' });
 
@@ -310,7 +321,7 @@ exports.cancelRental = async (req, res) => {
       });
     }
 
-    await Rental.cancelRental(id);
+    await Rental.cancelRental(id as string);
 
     res.status(200).json({ status: 'success', message: 'Aluguel cancelado e produtos liberados.' });
   } catch (error) {
@@ -319,10 +330,10 @@ exports.cancelRental = async (req, res) => {
   }
 };
 
-exports.deleteRental = async (req, res) => {
+export const deleteRental = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const rental = await Rental.findById(id);
+    const rental = await Rental.findById(id as string);
 
     if (!rental) return res.status(404).json({ message: 'Aluguel não encontrado' });
 
@@ -338,11 +349,11 @@ exports.deleteRental = async (req, res) => {
       });
     }
 
-    await Rental.deleteRental(id);
+    await Rental.deleteRental(id as string);
 
     res.status(200).json({ status: 'success', message: 'Aluguel excluído permanentemente.' });
   } catch (error) {
     console.error(error);
-    res.status(500).json({ message: error.message || 'Erro ao excluir aluguel.' });
+    res.status(500).json({ message: (error as Error).message || 'Erro ao excluir aluguel.' });
   }
 };

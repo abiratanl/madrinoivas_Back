@@ -1,12 +1,14 @@
-const Banner = require('../models/BannerModel');
+import type { Request, Response } from 'express';
 
-exports.getAllBanners = async (req, res) => {
+import Banner from '../models/BannerModel';
+
+export const getAllBanners = async (req: Request, res: Response) => {
   try {
-    const filters = {};
-    if (req.user.storeId) {
-      filters.store_id = req.user.storeId;
+    const filters: { store_id?: string; is_active?: boolean } = {};
+    if (req.user!.storeId) {
+      filters.store_id = req.user!.storeId;
     } else if (req.query.store_id) {
-      filters.store_id = req.query.store_id;
+      filters.store_id = req.query.store_id as string;
     }
 
     if (req.query.is_active !== undefined) {
@@ -21,16 +23,16 @@ exports.getAllBanners = async (req, res) => {
   }
 };
 
-exports.getBannerById = async (req, res) => {
+export const getBannerById = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const banner = await Banner.findById(id);
+    const banner = await Banner.findById(id as string);
 
     if (!banner) {
       return res.status(404).json({ status: 'error', message: 'Banner não encontrado.' });
     }
 
-    if (req.user.storeId && banner.store_id !== req.user.storeId) {
+    if (req.user!.storeId && banner.store_id !== req.user!.storeId) {
       return res.status(403).json({ status: 'error', message: 'Acesso negado a este banner.' });
     }
 
@@ -41,7 +43,7 @@ exports.getBannerById = async (req, res) => {
   }
 };
 
-exports.createBanner = async (req, res) => {
+export const createBanner = async (req: Request, res: Response) => {
   try {
     const {
       store_id,
@@ -67,8 +69,8 @@ exports.createBanner = async (req, res) => {
       return res.status(400).json({ status: 'error', message: 'Imagem é obrigatória.' });
     }
 
-    let finalStoreId;
-    const isAdmin = req.user.role === 'admin' || req.user.role === 'owner';
+    let finalStoreId: string | null | undefined;
+    const isAdmin = req.user!.role === 'admin' || req.user!.role === 'owner';
 
     if (isAdmin) {
       if (!store_id) {
@@ -78,11 +80,11 @@ exports.createBanner = async (req, res) => {
       }
       finalStoreId = store_id;
     } else {
-      finalStoreId = req.user.storeId;
+      finalStoreId = req.user!.storeId;
     }
 
     const newBannerId = await Banner.create({
-      store_id: finalStoreId,
+      store_id: finalStoreId as string,
       title,
       subtitle,
       image_url,
@@ -112,18 +114,18 @@ exports.createBanner = async (req, res) => {
   }
 };
 
-exports.updateBanner = async (req, res) => {
+export const updateBanner = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
 
-    const existingBanner = await Banner.findById(id);
+    const existingBanner = await Banner.findById(id as string);
     if (!existingBanner) return res.status(404).json({ message: 'Banner não encontrado.' });
 
-    if (req.user.storeId && existingBanner.store_id !== req.user.storeId) {
+    if (req.user!.storeId && existingBanner.store_id !== req.user!.storeId) {
       return res.status(403).json({ message: 'Você não tem permissão para editar este banner.' });
     }
 
-    await Banner.update(id, req.body);
+    await Banner.update(id as string, req.body);
 
     res.status(200).json({ status: 'success', message: 'Banner atualizado com sucesso.' });
   } catch (error) {
@@ -132,18 +134,18 @@ exports.updateBanner = async (req, res) => {
   }
 };
 
-exports.deleteBanner = async (req, res) => {
+export const deleteBanner = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
 
-    const existingBanner = await Banner.findById(id);
+    const existingBanner = await Banner.findById(id as string);
     if (!existingBanner) return res.status(404).json({ message: 'Banner não encontrado.' });
 
-    if (req.user.storeId && existingBanner.store_id !== req.user.storeId) {
+    if (req.user!.storeId && existingBanner.store_id !== req.user!.storeId) {
       return res.status(403).json({ message: 'Você não tem permissão para excluir este banner.' });
     }
 
-    await Banner.delete(id);
+    await Banner.delete(id as string);
 
     res.status(200).json({ status: 'success', message: 'Banner removido com sucesso.' });
   } catch (error) {
