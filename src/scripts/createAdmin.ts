@@ -1,9 +1,10 @@
-require('dotenv').config(); // Loads environment variables
-const prisma = require('../config/prisma');
-const bcrypt = require('bcryptjs');
-const crypto = require('crypto');
+import 'dotenv/config'; // Loads environment variables
+import prisma from '../config/prisma';
+import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
+import { UserRole } from '@prisma/client';
 
-const createAdminUser = async () => {
+const createAdminUser = async (): Promise<void> => {
   const adminEmail = process.env.ADMIN_EMAIL || 'admin@loja.com';
   const adminName = process.env.ADMIN_NAME || 'Super Administrator';
 
@@ -34,7 +35,7 @@ const createAdminUser = async () => {
         name: adminName,
         email: adminEmail,
         password: hashedPassword,
-        role: 'admin',
+        role: 'admin' as UserRole,
         is_active: true,
         must_change_password: true, // <--- Force the change on first login.
       },

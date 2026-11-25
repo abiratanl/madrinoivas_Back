@@ -1,6 +1,6 @@
-require('dotenv').config(); // Load environment variables first
-const app = require('./app');
-const validateEnv = require('./utils/validateEnv'); // Import the validator
+import 'dotenv/config'; // Load environment variables first
+import app from './app';
+import validateEnv from './utils/validateEnv'; // Import the validator
 
 // 1. Validate Environment Variables (Fail Fast Strategy)
 validateEnv();

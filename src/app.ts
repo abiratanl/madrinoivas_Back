@@ -1,25 +1,25 @@
-const express = require('express');
-const cors = require('cors');
-//const swaggerUi = require('swagger-ui-express');
+import express, { ErrorRequestHandler } from 'express';
+import cors from 'cors';
+//import swaggerUi from 'swagger-ui-express';
 
 // --- DOCUMENTATION IMPORT ---
-const swaggerDocument = require('./docs/swagger');
+import swaggerDocument from './docs/swagger';
 
 // --- ROUTE IMPORTS ---
-const authRoutes = require('./routes/authRoutes');
-const bannerRoutes = require('./routes/bannerRoutes');
-const categoryRoutes = require('./routes/categoryRoutes');
-const collectionRoutes = require('./routes/collectionRoutes');
-const customerRoutes = require('./routes/customerRoutes');
-const dashboardRoutes = require('./routes/dashboard.routes');
-const paymentRoutes = require('./routes/paymentRoutes');
-const contractRoutes = require('./routes/contractRoutes');
-const productRoutes = require('./routes/productRoutes');
-const rentalRoutes = require('./routes/rentalRoutes');
-const storeRoutes = require('./routes/storeRoutes');
-const transferRoutes = require('./routes/transferRoutes');
-const userRoutes = require('./routes/userRoutes');
-const { apiLimiter } = require('./middlewares/rateLimitMiddleware');
+import authRoutes from './routes/authRoutes';
+import bannerRoutes from './routes/bannerRoutes';
+import categoryRoutes from './routes/categoryRoutes';
+import collectionRoutes from './routes/collectionRoutes';
+import customerRoutes from './routes/customerRoutes';
+import dashboardRoutes from './routes/dashboard.routes';
+import paymentRoutes from './routes/paymentRoutes';
+import contractRoutes from './routes/contractRoutes';
+import productRoutes from './routes/productRoutes';
+import rentalRoutes from './routes/rentalRoutes';
+import storeRoutes from './routes/storeRoutes';
+import transferRoutes from './routes/transferRoutes';
+import userRoutes from './routes/userRoutes';
+import { apiLimiter } from './middlewares/rateLimitMiddleware';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -61,7 +61,7 @@ app.use(express.urlencoded({ extended: true }));
 // ==================================================================================
 
 if (process.env.NODE_ENV !== 'production') {
-  app.get('/api-docs', (req, res) => {
+  app.get('/api-docs', (_req, res) => {
     res.send(`
       <!DOCTYPE html>
       <html>
@@ -84,7 +84,7 @@ if (process.env.NODE_ENV !== 'production') {
   });
 } else {
   // Em produção, retorna 404
-  app.get('/api-docs', (req, res) => {
+  app.get('/api-docs', (_req, res) => {
     res.status(404).json({ error: 'Not found' });
   });
 }
@@ -102,7 +102,7 @@ app.use('/api', (req, res, next) => {
 });
 
 // --- ROOT ENDPOINT ---
-app.get('/', (req, res) => {
+app.get('/', (_req, res) => {
   res.status(200).json({
     status: 'success',
     message: 'Madri Noivas API is running',
@@ -111,9 +111,9 @@ app.get('/', (req, res) => {
 });
 
 // --- PUBLIC ROUTES (no auth required for home page) ---
-const publicBannerRoutes = require('./routes/publicBannerRoutes');
-const publicCollectionRoutes = require('./routes/publicCollectionRoutes');
-const publicProductRoutes = require('./routes/publicProductRoutes');
+import publicBannerRoutes from './routes/publicBannerRoutes';
+import publicCollectionRoutes from './routes/publicCollectionRoutes';
+import publicProductRoutes from './routes/publicProductRoutes';
 
 app.use('/api/public/banners', publicBannerRoutes);
 app.use('/api/public/collections', publicCollectionRoutes);
@@ -135,12 +135,13 @@ app.use('/api/stores', storeRoutes);
 app.use('/api/transfers', transferRoutes);
 
 // --- GLOBAL ERROR HANDLER ---
-app.use((err, req, res, _next) => {
+const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
   console.error(err.stack);
   res.status(500).json({
     status: 'error',
     message: 'Erro interno do Servidor.',
   });
-});
+};
+app.use(errorHandler);
 
-module.exports = app;
+export = app;

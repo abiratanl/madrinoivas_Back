@@ -1,5 +1,5 @@
-// src/docs/swagger.js
-const swaggerDocument = {
+// src/docs/swagger.ts
+const swaggerDocument: Record<string, unknown> = {
   openapi: '3.0.0',
   info: {
     title: 'Madri Noivas API',
@@ -1377,4 +1377,4 @@ const swaggerDocument = {
   },
 };
 
-module.exports = swaggerDocument;
+export = swaggerDocument;
