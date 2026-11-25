@@ -1,8 +1,10 @@
-const express = require('express');
-const router = express.Router();
-const contractController = require('../controllers/contractController');
-const { protect, restrictTo } = require('../middlewares/authMiddleware');
-const { requireStoreScope } = require('../middlewares/storeScopeMiddleware');
+import { Router } from 'express';
+
+import * as contractController from '../controllers/contractController';
+import { protect, restrictTo } from '../middlewares/authMiddleware';
+import { requireStoreScope } from '../middlewares/storeScopeMiddleware';
+
+const router = Router();
 
 router.use(protect);
 router.use(restrictTo('admin', 'owner', 'local_manager', 'attendant'));
@@ -21,4 +23,4 @@ router.get('/:id/pdf', contractController.getContractPdf);
 router.post('/:id/send-email', contractController.sendContractEmail);
 router.post('/:id/send-whatsapp', contractController.sendContractWhatsApp);
 
-module.exports = router;
+export = router;

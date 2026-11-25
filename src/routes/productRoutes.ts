@@ -1,12 +1,13 @@
-const express = require('express');
-const router = express.Router();
-const productController = require('../controllers/productController');
-const transferController = require('../controllers/transferController');
-const { protect, restrictTo } = require('../middlewares/authMiddleware');
-const { requireStoreScope } = require('../middlewares/storeScopeMiddleware');
+import { Router } from 'express';
 
+import * as productController from '../controllers/productController';
+import * as transferController from '../controllers/transferController';
+import { protect, restrictTo } from '../middlewares/authMiddleware';
 // 1. Importamos os middlewares de imagem
-const { uploadArray, optimizeAndUploadImages } = require('../middlewares/imageMiddleware');
+import { optimizeAndUploadImages, uploadArray } from '../middlewares/imageMiddleware';
+import { requireStoreScope } from '../middlewares/storeScopeMiddleware';
+
+const router = Router();
 
 // --- ÁREA PÚBLICA (Sugestão) ---
 // router.get('/featured', productController.getFeaturedProducts); (Será implementada para exibição de imagens na Home)
@@ -41,4 +42,4 @@ router.post('/:productId/transfer', transferController.requestTransferFromProduc
 router.post('/:productId/receive', transferController.receiveTransferFromProduct);
 router.get('/:productId/transfers', transferController.getTransfersByProduct);
 
-module.exports = router;
+export = router;

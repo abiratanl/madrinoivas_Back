@@ -1,11 +1,13 @@
-const express = require('express');
-const router = express.Router();
-const storeController = require('../controllers/storeController');
-const { protect, restrictTo } = require('../middlewares/authMiddleware');
-const {
-  uploadStoreSignature,
+import { Router } from 'express';
+
+import * as storeController from '../controllers/storeController';
+import { protect, restrictTo } from '../middlewares/authMiddleware';
+import {
   processStoreSignature,
-} = require('../middlewares/storeSignatureMiddleware');
+  uploadStoreSignature,
+} from '../middlewares/storeSignatureMiddleware';
+
+const router = Router();
 
 // --- Rota pública para atendentes: lojas para transferência ---
 // Permite que atendentes vejam para quais lojas podem transferir (todas exceto a própria)
@@ -35,4 +37,4 @@ router.put('/:id', uploadStoreSignature, processStoreSignature, storeController.
 // Alterna status ativo/inativo
 router.patch('/:id/active', storeController.toggleStoreActive);
 
-module.exports = router;
+export = router;

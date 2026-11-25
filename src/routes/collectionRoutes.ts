@@ -1,7 +1,9 @@
-const express = require('express');
-const router = express.Router();
-const collectionController = require('../controllers/collectionController');
-const { protect, restrictTo } = require('../middlewares/authMiddleware');
+import { Router } from 'express';
+
+import * as collectionController from '../controllers/collectionController';
+import { protect, restrictTo } from '../middlewares/authMiddleware';
+
+const router = Router();
 
 router.use(protect);
 
@@ -27,4 +29,4 @@ router.delete(
   collectionController.deleteCollection,
 );
 
-module.exports = router;
+export = router;

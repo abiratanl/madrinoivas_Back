@@ -1,9 +1,11 @@
-const express = require('express');
-const router = express.Router();
-const paymentController = require('../controllers/paymentController');
-const receiptController = require('../controllers/receiptController');
-const { protect, restrictTo } = require('../middlewares/authMiddleware');
-const { requireStoreScope } = require('../middlewares/storeScopeMiddleware');
+import { Router } from 'express';
+
+import * as paymentController from '../controllers/paymentController';
+import * as receiptController from '../controllers/receiptController';
+import { protect, restrictTo } from '../middlewares/authMiddleware';
+import { requireStoreScope } from '../middlewares/storeScopeMiddleware';
+
+const router = Router();
 
 router.use(protect);
 router.use(restrictTo('admin', 'owner', 'local_manager', 'attendant'));
@@ -35,4 +37,4 @@ router.post('/:id/receipt', receiptController.issueReceipt);
 // List receipts issued for a payment
 router.get('/:id/receipts', receiptController.getReceiptsByPayment);
 
-module.exports = router;
+export = router;

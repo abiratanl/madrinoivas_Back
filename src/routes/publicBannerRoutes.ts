@@ -1,13 +1,15 @@
-const express = require('express');
-const router = express.Router();
-const Banner = require('../models/BannerModel');
+import { Router, type Request, type Response } from 'express';
 
-router.get('/', async (req, res) => {
+import Banner from '../models/BannerModel';
+
+const router = Router();
+
+router.get('/', async (req: Request, res: Response) => {
   try {
     const { store_id } = req.query;
 
-    const filters = { is_active: true };
-    if (store_id) filters.store_id = store_id;
+    const filters: { is_active: boolean; store_id?: string } = { is_active: true };
+    if (store_id) filters.store_id = store_id as string;
 
     const banners = await Banner.findAll(filters);
 
@@ -18,4 +20,4 @@ router.get('/', async (req, res) => {
   }
 });
 
-module.exports = router;
+export = router;

@@ -1,9 +1,11 @@
-const express = require('express');
-const router = express.Router();
-const rentalController = require('../controllers/rentalController');
-const contractController = require('../controllers/contractController');
-const { protect, restrictTo } = require('../middlewares/authMiddleware');
-const { requireStoreScope } = require('../middlewares/storeScopeMiddleware');
+import { Router } from 'express';
+
+import * as contractController from '../controllers/contractController';
+import * as rentalController from '../controllers/rentalController';
+import { protect, restrictTo } from '../middlewares/authMiddleware';
+import { requireStoreScope } from '../middlewares/storeScopeMiddleware';
+
+const router = Router();
 
 router.use(protect);
 router.use(restrictTo('admin', 'owner', 'local_manager', 'attendant'));
@@ -30,4 +32,4 @@ router.get('/:id/contract/pdf', contractController.getContractPdfByRental);
 // Hard Delete - Apenas admin/owner/local_manager e status cancelled
 router.delete('/:id', restrictTo('admin', 'owner', 'local_manager'), rentalController.deleteRental);
 
-module.exports = router;
+export = router;

@@ -1,13 +1,15 @@
-const express = require('express');
-const router = express.Router();
-const Collection = require('../models/CollectionModel');
+import { Router, type Request, type Response } from 'express';
 
-router.get('/', async (req, res) => {
+import Collection from '../models/CollectionModel';
+
+const router = Router();
+
+router.get('/', async (req: Request, res: Response) => {
   try {
     const { store_id } = req.query;
 
-    const filters = { is_active: true };
-    if (store_id) filters.store_id = store_id;
+    const filters: { is_active: boolean; store_id?: string } = { is_active: true };
+    if (store_id) filters.store_id = store_id as string;
 
     const collections = await Collection.findAll(filters);
 
@@ -18,7 +20,7 @@ router.get('/', async (req, res) => {
   }
 });
 
-router.get('/:slug', async (req, res) => {
+router.get('/:slug', async (req: Request, res: Response) => {
   try {
     const { slug } = req.params;
     const { store_id } = req.query;
@@ -27,7 +29,7 @@ router.get('/:slug', async (req, res) => {
       return res.status(400).json({ status: 'error', message: 'Loja não identificada.' });
     }
 
-    const collection = await Collection.findBySlug(slug, store_id);
+    const collection = await Collection.findBySlug(slug as string, store_id as string);
 
     if (!collection) {
       return res.status(404).json({ status: 'error', message: 'Coleção não encontrada.' });
@@ -40,4 +42,4 @@ router.get('/:slug', async (req, res) => {
   }
 });
 
-module.exports = router;
+export = router;

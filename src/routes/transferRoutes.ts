@@ -1,8 +1,10 @@
-const express = require('express');
-const router = express.Router();
-const transferController = require('../controllers/transferController');
-const { protect, restrictTo } = require('../middlewares/authMiddleware');
-const { requireStoreScope } = require('../middlewares/storeScopeMiddleware');
+import { Router } from 'express';
+
+import * as transferController from '../controllers/transferController';
+import { protect, restrictTo } from '../middlewares/authMiddleware';
+import { requireStoreScope } from '../middlewares/storeScopeMiddleware';
+
+const router = Router();
 
 router.use(protect);
 router.use(restrictTo('admin', 'owner', 'local_manager', 'attendant'));
@@ -19,4 +21,4 @@ router.patch('/:id/cancel', transferController.cancelTransfer);
 // --- Rotas para Edição ---
 router.put('/:id', transferController.updateTransfer);
 
-module.exports = router;
+export = router;

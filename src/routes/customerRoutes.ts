@@ -1,7 +1,9 @@
-const express = require('express');
-const router = express.Router();
-const customerController = require('../controllers/customerController');
-const { protect, restrictTo } = require('../middlewares/authMiddleware');
+import { Router } from 'express';
+
+import * as customerController from '../controllers/customerController';
+import { protect, restrictTo } from '../middlewares/authMiddleware';
+
+const router = Router();
 
 router.use(protect);
 router.use(restrictTo('admin', 'owner', 'local_manager', 'attendant'));
@@ -21,4 +23,4 @@ router.delete(
 // router.post('/:id/addresses', customerController.addAddress);
 // router.delete('/addresses/:addressId', customerController.removeAddress);
 
-module.exports = router;
+export = router;

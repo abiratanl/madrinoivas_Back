@@ -1,9 +1,10 @@
-const express = require('express');
-const UserController = require('../controllers/userController');
-const { protect, restrictTo } = require('../middlewares/authMiddleware');
-const upload = require('../config/multer');
+import { Router } from 'express';
 
-const router = express.Router();
+import upload from '../config/multer';
+import UserController from '../controllers/userController';
+import { protect, restrictTo } from '../middlewares/authMiddleware';
+
+const router = Router();
 
 // All routes below are protected
 router.use(protect);
@@ -24,4 +25,4 @@ router.post('/', restrictTo('admin'), UserController.createUser);
 router.put('/:id', restrictTo('admin'), UserController.updateUser);
 router.delete('/:id', restrictTo('admin'), UserController.deleteUser);
 
-module.exports = router;
+export = router;

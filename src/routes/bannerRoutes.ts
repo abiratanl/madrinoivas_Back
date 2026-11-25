@@ -1,7 +1,9 @@
-const express = require('express');
-const router = express.Router();
-const bannerController = require('../controllers/bannerController');
-const { protect, restrictTo } = require('../middlewares/authMiddleware');
+import { Router } from 'express';
+
+import * as bannerController from '../controllers/bannerController';
+import { protect, restrictTo } from '../middlewares/authMiddleware';
+
+const router = Router();
 
 router.use(protect);
 
@@ -14,4 +16,4 @@ router.post('/', restrictTo('admin', 'owner', 'local_manager'), bannerController
 router.put('/:id', restrictTo('admin', 'owner', 'local_manager'), bannerController.updateBanner);
 router.delete('/:id', restrictTo('admin', 'owner', 'local_manager'), bannerController.deleteBanner);
 
-module.exports = router;
+export = router;
