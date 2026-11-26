@@ -12,6 +12,7 @@ import ReceiptModel from '../models/ReceiptModel';
 import RentalModel from '../models/RentalModel';
 import StoreModel from '../models/StoreModel';
 import UserModel from '../models/UserModel';
+import logger from '../utils/logger';
 import signer from './signing';
 import * as whatsappService from './whatsappService';
 
@@ -208,7 +209,7 @@ async function safeUnlink(filePath: string): Promise<void> {
     await fs.promises.unlink(filePath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      console.error(
+      logger.error(
         'Error removing temp file %s:',
         filePath,
         error instanceof Error ? error.message : error,
@@ -285,7 +286,7 @@ export const issueReceipt = async (
         .sort((a, b) => Number(b.is_primary || 0) - Number(a.is_primary || 0))[0];
 
       if (!phoneContact) {
-        console.error('Receipt %s: customer has no WhatsApp/mobile contact.', receipt.id);
+        logger.warn('Receipt %s: customer has no WhatsApp/mobile contact.', receipt.id);
       } else {
         const sent = await whatsappService.sendDocument({
           to: phoneContact.value,
@@ -298,7 +299,7 @@ export const issueReceipt = async (
       await ReceiptModel.updateDeliveryStatus(receipt.id, deliveryStatus);
     }
   } catch (error) {
-    console.error('Error delivering receipt %s via WhatsApp:', receipt.id, error);
+    logger.error('Error delivering receipt %s via WhatsApp:', receipt.id, error);
     await ReceiptModel.updateDeliveryStatus(receipt.id, 'failed');
   } finally {
     await safeUnlink(unsignedPath);

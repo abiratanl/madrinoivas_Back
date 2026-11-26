@@ -1,6 +1,32 @@
+import 'dotenv/config'; // Loads environment variables (SEED_* passwords, NODE_ENV)
 import prisma from '../config/prisma';
 import bcrypt from 'bcryptjs';
 import { AddressType, ContactType, ProductStatus, UserRole } from '@prisma/client';
+
+// Hard guard: the seed truncates every table — never allow it in production.
+if (process.env.NODE_ENV === 'production') {
+  console.error(
+    '❌ Seed abortado: este script apaga todos os dados e não pode ser executado em produção (NODE_ENV=production).',
+  );
+  process.exit(1);
+}
+
+// Seed user passwords must come from the environment — no default credentials.
+const SEED_PASSWORDS = {
+  admin: process.env.SEED_ADMIN_PASSWORD,
+  owner: process.env.SEED_OWNER_PASSWORD,
+  attendant: process.env.SEED_ATTENDANT_PASSWORD,
+} as const;
+
+const missingPasswords = Object.entries(SEED_PASSWORDS)
+  .filter(([, value]) => !value || value.length < 8)
+  .map(([key]) => `SEED_${key.toUpperCase()}_PASSWORD`);
+
+if (missingPasswords.length > 0) {
+  console.error('❌ Seed abortado: defina as senhas (mínimo de 8 caracteres) nas variáveis de ambiente:');
+  missingPasswords.forEach((key) => console.error(`   - ${key}`));
+  process.exit(1);
+}
 
 interface SeedStore {
   name: string;
@@ -79,27 +105,29 @@ async function seed(): Promise<void> {
       });
     }
 
-    // 3. Create 3 USERS (default password: 123456)
+    // 3. Create 3 USERS (passwords come from SEED_* environment variables)
     console.log('👤 Criando 3 Usuários...');
-    const hashedPassword = await bcrypt.hash('123456', 10);
-    const users: SeedUser[] = [
+    const users: (SeedUser & { password: string })[] = [
       {
         name: 'Admin Matriz',
         email: 'admin@teste.com',
         role: 'admin',
         store_id: stores[0]!.id,
+        password: SEED_PASSWORDS.admin!,
       },
       {
         name: 'Gerente Shopping',
         email: 'gerente@teste.com',
         role: 'owner',
         store_id: stores[1]!.id,
+        password: SEED_PASSWORDS.owner!,
       },
       {
         name: 'Vendedor Bairro',
         email: 'vendedor@teste.com',
         role: 'attendant',
         store_id: stores[2]!.id,
+        password: SEED_PASSWORDS.attendant!,
       },
     ];
 
@@ -110,7 +138,7 @@ async function seed(): Promise<void> {
           email: u.email,
           role: u.role as UserRole,
           store_id: u.store_id,
-          password: hashedPassword,
+          password: await bcrypt.hash(u.password, 10),
           must_change_password: false,
         },
       });
@@ -205,9 +233,10 @@ async function seed(): Promise<void> {
 
     console.log('✅ SEED CONCLUÍDO COM SUCESSO!');
     console.log('------------------------------------------------');
-    console.log(`🔑 Login Admin:    ${users[0]!.email} | Senha: 123456 (Loja 1)`);
-    console.log(`🔑 Login Owner:    ${users[1]!.email} | Senha: 123456 (Loja 2)`);
-    console.log(`🔑 Login Attendant: ${users[2]!.email} | Senha: 123456 (Loja 3)`);
+    console.log('🔑 Senhas definidas via SEED_*_PASSWORD (não exibidas por segurança).');
+    console.log(`👤 Admin:     ${users[0]!.email} (Loja 1)`);
+    console.log(`👤 Owner:     ${users[1]!.email} (Loja 2)`);
+    console.log(`👤 Attendant: ${users[2]!.email} (Loja 3)`);
     console.log('------------------------------------------------');
     process.exit(0);
   } catch (error) {
