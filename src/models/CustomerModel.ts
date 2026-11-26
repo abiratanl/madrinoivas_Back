@@ -15,6 +15,7 @@ const toDateOnly = (value: Date | string | null | undefined): Date | null => {
 interface CustomerFilters {
   search?: string;
   includeInactives?: boolean;
+  store_id?: string;
 }
 
 interface CustomerAddressInput {
@@ -74,6 +75,9 @@ class CustomerModel {
     }
     if (!filters.includeInactives) {
       where.is_active = true;
+    }
+    if (filters.store_id) {
+      where.store_id = filters.store_id;
     }
 
     const customers = await prisma.customer.findMany({

@@ -1,14 +1,28 @@
 import type { Request, Response } from 'express';
 
-import { getUserStoreId, isGlobalRole } from '../middlewares/storeScopeMiddleware';
+import {
+  canAccessStore,
+  getUserStoreId,
+  isGlobalRole,
+  resolveStoreId,
+} from '../middlewares/storeScopeMiddleware';
 import Customer from '../models/CustomerModel';
 
 export const getAllCustomers = async (req: Request, res: Response) => {
   try {
-    const filters = {
+    const filters: {
+      search?: string;
+      includeInactives?: boolean;
+      store_id?: string;
+    } = {
       search: req.query.search as string | undefined,
       includeInactives: req.query.includeInactives === 'true',
     };
+
+    // Scoped users only see customers from their own store; global roles
+    // see everything by default and may optionally filter by store.
+    const storeId = resolveStoreId(req.user, req.query.store_id as string | undefined);
+    if (storeId) filters.store_id = storeId;
 
     const customers = await Customer.findAll(filters);
     res.status(200).json({ status: 'success', results: customers.length, data: customers });
@@ -25,6 +39,10 @@ export const getCustomerById = async (req: Request, res: Response) => {
 
     if (!customer) {
       return res.status(404).json({ status: 'error', message: 'Cliente não encontrado.' });
+    }
+
+    if (!canAccessStore(req.user, customer.store_id)) {
+      return res.status(403).json({ status: 'error', message: 'Acesso negado a este cliente.' });
     }
 
     res.status(200).json({ status: 'success', data: customer });
@@ -96,6 +114,10 @@ export const updateCustomer = async (req: Request, res: Response) => {
       return res.status(404).json({ message: 'Cliente não encontrado.' });
     }
 
+    if (!canAccessStore(req.user, existing.store_id)) {
+      return res.status(403).json({ status: 'error', message: 'Acesso negado a este cliente.' });
+    }
+
     const data = { ...req.body };
     if (!isGlobalRole(req.user)) {
       data.store_id = existing.store_id;
@@ -123,6 +145,10 @@ export const deleteCustomer = async (req: Request, res: Response) => {
       return res.status(404).json({ status: 'error', message: 'Cliente não encontrado.' });
     }
 
+    if (!canAccessStore(req.user, existing.store_id)) {
+      return res.status(403).json({ status: 'error', message: 'Acesso negado a este cliente.' });
+    }
+
     const deleted = await Customer.softDelete(id as string);
 
     if (!deleted) {
@@ -146,6 +172,10 @@ export const hardDeleteCustomer = async (req: Request, res: Response) => {
         status: 'error',
         message: 'Cliente não encontrado para exclusão permanente.',
       });
+    }
+
+    if (!canAccessStore(req.user, existing.store_id)) {
+      return res.status(403).json({ status: 'error', message: 'Acesso negado a este cliente.' });
     }
 
     const deleted = await Customer.hardDelete(id as string);

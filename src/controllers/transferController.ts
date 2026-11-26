@@ -37,7 +37,7 @@ export const requestTransfer = async (req: Request, res: Response) => {
       return res.status(400).json({ message: 'O produto já se encontra na loja de destino.' });
     }
 
-    if (isLocalManager(req.user) && !canAccessStore(req.user, product.store_id)) {
+    if (!isGlobalRole(req.user) && !canAccessStore(req.user, product.store_id)) {
       return res.status(403).json({ message: 'Acesso negado a produtos de outra loja.' });
     }
 
@@ -169,7 +169,7 @@ export const requestTransferFromProduct = async (req: Request, res: Response) =>
       return res.status(400).json({ message: 'O produto já se encontra na loja de destino.' });
     }
 
-    if (isLocalManager(req.user) && !canAccessStore(req.user, product.store_id)) {
+    if (!isGlobalRole(req.user) && !canAccessStore(req.user, product.store_id)) {
       return res.status(403).json({ message: 'Acesso negado a produtos de outra loja.' });
     }
 

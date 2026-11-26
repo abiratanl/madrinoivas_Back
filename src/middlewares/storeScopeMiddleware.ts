@@ -35,9 +35,9 @@ export const resolveStoreId = (
 
 /**
  * Checks whether a user can access a resource that belongs to `storeId`.
- * Local managers are strictly limited to their own store. For other scoped
- * roles, legacy records without a store id are still allowed (backward
- * compatibility) while records with a store id are compared.
+ * Global roles access everything; scoped roles are strictly limited to their
+ * own store. Records without a store id are denied to all scoped roles —
+ * legacy data must carry a store before scoped users can see it.
  */
 export const canAccessStore = (user: UserLike, storeId?: string | null): boolean => {
   if (isGlobalRole(user)) return true;
@@ -46,7 +46,7 @@ export const canAccessStore = (user: UserLike, storeId?: string | null): boolean
   if (!userStoreId) return false;
 
   if (storeId === undefined || storeId === null) {
-    return !isLocalManager(user);
+    return false;
   }
 
   return String(userStoreId) === String(storeId);

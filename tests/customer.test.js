@@ -18,6 +18,7 @@ jest.mock('../src/middlewares/authMiddleware', () => ({
     req.user = { id: 'user-id', role: mockRole, storeId: mockStoreId };
     next();
   },
+  protectAllowingPasswordChange: (req, res, next) => next(),
   restrictTo:
     (..._roles) =>
     (req, res, next) =>
@@ -117,8 +118,18 @@ describe('Customer Management API', () => {
     expect(res.body.data[0].city).toBe('Cruzeiro');
   });
 
-  it('GET /api/customers › Should list customers from all stores for local managers', async () => {
+  it('GET /api/customers › Should scope the list to the user own store', async () => {
     mockRole = 'local_manager';
+    CustomerModel.findAll.mockResolvedValue([]);
+
+    await request(app).get('/api/customers');
+
+    const filters = CustomerModel.findAll.mock.calls[0][0];
+    expect(filters.store_id).toBe('store-A');
+  });
+
+  it('GET /api/customers › Should allow admins to list customers from all stores', async () => {
+    mockRole = 'admin';
     CustomerModel.findAll.mockResolvedValue([]);
 
     await request(app).get('/api/customers');
@@ -133,6 +144,7 @@ describe('Customer Management API', () => {
     const mockDetails = {
       id: 'uuid-10',
       name: 'Carlos',
+      store_id: 'store-A',
       addresses: [{ street: 'Rua B' }],
       contacts: [{ value: 'zap' }],
     };
@@ -154,7 +166,7 @@ describe('Customer Management API', () => {
     expect(res.statusCode).toBe(404);
   });
 
-  it('GET /api/customers/:id › Should allow local managers to view customers from other stores', async () => {
+  it('GET /api/customers/:id › Should deny local managers customers from other stores', async () => {
     mockRole = 'local_manager';
     CustomerModel.findById.mockResolvedValue({
       id: 'uuid-store-b',
@@ -166,7 +178,6 @@ describe('Customer Management API', () => {
 
     const res = await request(app).get('/api/customers/uuid-store-b');
 
-    expect(res.statusCode).toBe(200);
-    expect(res.body.data.store_id).toBe('store-B');
+    expect(res.statusCode).toBe(403);
   });
 });

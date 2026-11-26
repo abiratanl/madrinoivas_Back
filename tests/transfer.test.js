@@ -12,6 +12,7 @@ jest.mock('../src/middlewares/authMiddleware', () => ({
     req.user = { id: 'user-2', role: 'attendant', storeId: 'store-B' };
     next();
   },
+  protectAllowingPasswordChange: (req, res, next) => next(),
   restrictTo:
     (..._roles) =>
     (req, res, next) =>
@@ -25,10 +26,10 @@ describe('Product Transfer Flow (Logistics)', () => {
 
   // --- CENÁRIO 1: SOLICITAR TRANSFERÊNCIA ---
   it('POST /api/transfers/request › Should start transfer successfully', async () => {
-    // 1. Mock do Produto: Está na Loja A e disponível
+    // 1. Mock do Produto: Está na Loja B (loja do atendente) e disponível
     ProductModel.findById.mockResolvedValue({
       id: 'prod-1',
-      store_id: 'store-A',
+      store_id: 'store-B',
       status: 'available',
       name: 'Terno Slim',
     });
@@ -37,10 +38,10 @@ describe('Product Transfer Flow (Logistics)', () => {
     ProductModel.update.mockResolvedValue(true);
     TransferModel.create.mockResolvedValue({ id: 'transf-1', status: 'active' });
 
-    // 3. Atendente da Loja B pede o produto para a Loja B
+    // 3. Atendente da Loja B envia o produto da própria loja para a Loja A
     const res = await request(app).post('/api/transfers/request').send({
       product_id: 'prod-1',
-      to_store_id: 'store-B',
+      to_store_id: 'store-A',
     });
 
     expect(res.statusCode).toBe(201);

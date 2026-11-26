@@ -91,15 +91,10 @@ if (process.env.NODE_ENV !== 'production') {
 
 // ==================================================================================
 // 2º LUGAR: SECURITY & TRAFFIC CONTROL
-// Protege os endpoints de negócio (/api/users, /api/auth...) sem interferir no Swagger
-// Exclui /api/auth que já tem rate limiter específico (loginLimiter)
+// Protege todos os endpoints /api (incluindo /api/auth) sem interferir no Swagger.
+// /api/auth/login e os fluxos de senha têm limiters dedicados mais restritos.
 // ==================================================================================
-app.use('/api', (req, res, next) => {
-  if (req.path.startsWith('/auth')) {
-    return next();
-  }
-  return apiLimiter(req, res, next);
-});
+app.use('/api', apiLimiter);
 
 // --- ROOT ENDPOINT ---
 app.get('/', (_req, res) => {

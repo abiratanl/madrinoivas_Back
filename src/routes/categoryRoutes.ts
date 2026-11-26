@@ -1,7 +1,7 @@
 import { Router } from 'express';
 
 import * as categoryController from '../controllers/categoryController';
-import { protect } from '../middlewares/authMiddleware';
+import { protect, restrictTo } from '../middlewares/authMiddleware';
 
 const router = Router();
 
@@ -10,8 +10,10 @@ router.get('/', categoryController.getAllCategories);
 router.get('/:id', categoryController.getCategoryById);
 
 // Protected Routes (Only logged-in users can create/edit)
-router.post('/', protect, categoryController.createCategory);
-router.put('/:id', protect, categoryController.updateCategory);
-router.delete('/:id', protect, categoryController.deleteCategory);
+const WRITE_ROLES = ['admin', 'owner', 'local_manager'] as const;
+
+router.post('/', protect, restrictTo(...WRITE_ROLES), categoryController.createCategory);
+router.put('/:id', protect, restrictTo(...WRITE_ROLES), categoryController.updateCategory);
+router.delete('/:id', protect, restrictTo(...WRITE_ROLES), categoryController.deleteCategory);
 
 export = router;
