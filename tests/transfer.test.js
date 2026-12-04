@@ -34,9 +34,8 @@ describe('Product Transfer Flow (Logistics)', () => {
       name: 'Terno Slim',
     });
 
-    // 2. Mocks de Sucesso nas gravações
-    ProductModel.update.mockResolvedValue(true);
-    TransferModel.create.mockResolvedValue({ id: 'transf-1', status: 'active' });
+    // 2. Mock da operação atômica (status do produto + registro da transferência)
+    TransferModel.requestTransfer.mockResolvedValue({ id: 'transf-1', status: 'active' });
 
     // 3. Atendente da Loja B envia o produto da própria loja para a Loja A
     const res = await request(app).post('/api/transfers/request').send({
@@ -47,9 +46,16 @@ describe('Product Transfer Flow (Logistics)', () => {
     expect(res.statusCode).toBe(201);
     expect(res.body.message).toMatch(/trânsito/i);
 
-    // VERIFICAÇÕES CRITICAS:
-    // O produto deve ter mudado o status para 'transferring'
-    expect(ProductModel.update).toHaveBeenCalledWith('prod-1', { status: 'transferring' });
+    // VERIFICAÇÃO CRITICA:
+    // A operação atômica marca o produto como 'transferring' e cria o registro
+    expect(TransferModel.requestTransfer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        product_id: 'prod-1',
+        from_store_id: 'store-B',
+        to_store_id: 'store-A',
+      }),
+      ['available'],
+    );
   });
 
   it('POST /api/transfers/request › Should fail if product is already in the same store', async () => {
@@ -78,8 +84,7 @@ describe('Product Transfer Flow (Logistics)', () => {
       status: 'active',
     });
 
-    ProductModel.update.mockResolvedValue(true);
-    TransferModel.updateStatus.mockResolvedValue(true);
+    TransferModel.completeTransfer.mockResolvedValue(undefined);
 
     const res = await request(app).post('/api/transfers/receive').send({
       transfer_id: 'transf-1',
@@ -88,19 +93,43 @@ describe('Product Transfer Flow (Logistics)', () => {
     expect(res.statusCode).toBe(200);
     expect(res.body.message).toMatch(/sucesso/i);
 
-    // VERIFICAÇÃO FINAL (A MÁGICA):
-    // O produto deve mudar para store-B e ficar 'available'
-    expect(ProductModel.update).toHaveBeenCalledWith('prod-1', {
+    // VERIFICAÇÃO FINAL: a finalização atômica move o produto para a loja de
+    // destino e conclui a transferência dentro de uma única transação
+    expect(TransferModel.completeTransfer).toHaveBeenCalledWith('transf-1', 'user-2');
+  });
+
+  it('POST /api/transfers/request › Should fail when the product became unavailable concurrently', async () => {
+    ProductModel.findById.mockResolvedValue({
+      id: 'prod-1',
       store_id: 'store-B',
       status: 'available',
+      name: 'Terno Slim',
+    });
+    TransferModel.requestTransfer.mockRejectedValue(new Error('PRODUCT_NOT_AVAILABLE'));
+
+    const res = await request(app).post('/api/transfers/request').send({
+      product_id: 'prod-1',
+      to_store_id: 'store-A',
     });
 
-    // A transferência deve ser finalizada
-    expect(TransferModel.updateStatus).toHaveBeenCalledWith(
-      'transf-1',
-      'completed',
-      expect.any(Date),
-      'user-2',
-    );
+    expect(res.statusCode).toBe(400);
+    expect(res.body.message).toMatch(/não está mais disponível/i);
+  });
+
+  it('POST /api/transfers/receive › Should fail when the transfer was completed concurrently', async () => {
+    TransferModel.findById.mockResolvedValue({
+      id: 'transf-1',
+      product_id: 'prod-1',
+      to_store_id: 'store-B',
+      status: 'active',
+    });
+    TransferModel.completeTransfer.mockRejectedValue(new Error('INVALID_STATUS'));
+
+    const res = await request(app).post('/api/transfers/receive').send({
+      transfer_id: 'transf-1',
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body.message).toMatch(/concluída ou cancelada/i);
   });
 });

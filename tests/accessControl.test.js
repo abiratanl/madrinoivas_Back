@@ -366,8 +366,7 @@ describe('Route authorization and store scoping', () => {
         .send({ transfer_id: 'transfer-B' });
 
       expect(res.statusCode).toBe(403);
-      expect(ProductModel.update).not.toHaveBeenCalled();
-      expect(TransferModel.updateStatus).not.toHaveBeenCalled();
+      expect(TransferModel.completeTransfer).not.toHaveBeenCalled();
     });
 
     it('filters transfer listings by the local manager store', async () => {
@@ -406,8 +405,7 @@ describe('Route authorization and store scoping', () => {
           .send({ product_id: 'product-B', to_store_id: 'store-A' });
 
         expect(res.statusCode).toBe(403);
-        expect(ProductModel.update).not.toHaveBeenCalled();
-        expect(TransferModel.create).not.toHaveBeenCalled();
+        expect(TransferModel.requestTransfer).not.toHaveBeenCalled();
       },
     );
 
@@ -419,16 +417,16 @@ describe('Route authorization and store scoping', () => {
         store_id: 'store-A',
         status: 'available',
       });
-      ProductModel.update.mockResolvedValue(true);
-      TransferModel.create.mockResolvedValue({ id: 'transfer-1' });
+      TransferModel.requestTransfer.mockResolvedValue({ id: 'transfer-1', status: 'active' });
 
       const res = await request(app)
         .post('/api/transfers/request')
         .send({ product_id: 'product-A', to_store_id: 'store-B' });
 
       expect(res.statusCode).toBe(201);
-      expect(TransferModel.create).toHaveBeenCalledWith(
+      expect(TransferModel.requestTransfer).toHaveBeenCalledWith(
         expect.objectContaining({ from_store_id: 'store-A', to_store_id: 'store-B' }),
+        ['available'],
       );
     });
 

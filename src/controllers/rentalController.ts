@@ -46,6 +46,38 @@ interface RentalProductInput {
   quantity?: number;
 }
 
+// Rental statuses the client is allowed to set directly on create/update.
+// All other transitions (pickup, return, cancel) have dedicated endpoints with
+// their own side effects (stock movements, penalties) — accepting them here
+// would silently skip those effects and corrupt the inventory state.
+const CREATABLE_STATUSES = ['budget', 'reserved'];
+const UPDATABLE_STATUSES = ['budget', 'reserved'];
+
+const MAX_INSTALLMENTS = 36;
+
+/** Returns a PT-BR error message when a money-ish field is invalid, else null. */
+function validateMoneyField(value: unknown, label: string): string | null {
+  if (value === undefined || value === null || value === '') return null;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return `${label} deve ser um número válido.`;
+  if (parsed < 0) return `${label} não pode ser negativo.`;
+  return null;
+}
+
+/** Validates the optional fixed-installment plan. */
+function validateInstallmentsConfig(config: unknown): string | null {
+  if (!config) return null;
+  const { count, first_due_date } = config as { count?: unknown; first_due_date?: unknown };
+  const parsedCount = Number(count ?? 1);
+  if (!Number.isInteger(parsedCount) || parsedCount < 1 || parsedCount > MAX_INSTALLMENTS) {
+    return `O número de parcelas deve ser um inteiro entre 1 e ${MAX_INSTALLMENTS}.`;
+  }
+  if (first_due_date && Number.isNaN(new Date(first_due_date as string).getTime())) {
+    return 'Data de vencimento da primeira parcela inválida.';
+  }
+  return null;
+}
+
 export const createRental = async (req: Request, res: Response) => {
   try {
     const {
@@ -69,6 +101,22 @@ export const createRental = async (req: Request, res: Response) => {
       const fittingError = validateFittingDate(req.body.fitting_date, start_date, new Date());
       if (fittingError) return res.status(400).json({ message: fittingError });
     }
+
+    // Status inicial: apenas orçamento ou reserva (demais transições têm endpoints próprios)
+    if (req.body.status && !CREATABLE_STATUSES.includes(req.body.status)) {
+      return res.status(400).json({
+        message: 'Status inicial inválido. Use "budget" (orçamento) ou "reserved" (reserva).',
+      });
+    }
+
+    // Validações financeiras
+    const moneyError =
+      validateMoneyField(req.body.discount, 'O desconto') ||
+      validateMoneyField(req.body.penalty_fee, 'A multa');
+    if (moneyError) return res.status(400).json({ message: moneyError });
+
+    const installmentsError = validateInstallmentsConfig(req.body.installments_config);
+    if (installmentsError) return res.status(400).json({ message: installmentsError });
 
     // 2. Define a Loja
     const finalStoreId = isGlobalRole(req.user)
@@ -196,6 +244,21 @@ export const updateRental = async (req: Request, res: Response) => {
       if (fittingError) return res.status(400).json({ message: fittingError });
     }
 
+    // Transições de status com efeitos colaterais (retirada, devolução,
+    // cancelamento) devem usar os endpoints dedicados — aceitá-las aqui
+    // deixaria o estoque inconsistente.
+    if (req.body.status && !UPDATABLE_STATUSES.includes(req.body.status)) {
+      return res.status(400).json({
+        message:
+          'Transição de status inválida para edição. Use os endpoints de retirada, devolução ou cancelamento.',
+      });
+    }
+
+    const moneyError =
+      validateMoneyField(req.body.discount, 'O desconto') ||
+      validateMoneyField(req.body.penalty_fee, 'A multa');
+    if (moneyError) return res.status(400).json({ message: moneyError });
+
     let itemsToSave = null;
     if (req.body.products) {
       itemsToSave = [];
@@ -262,8 +325,19 @@ export const extendRental = async (req: Request, res: Response) => {
     const { new_end_date, extra_amount } = req.body;
     if (!new_end_date)
       return res.status(400).json({ message: 'Nova data de devolução é obrigatória.' });
+    if (Number.isNaN(new Date(new_end_date).getTime())) {
+      return res.status(400).json({ message: 'Nova data de devolução inválida.' });
+    }
+    if (extra_amount !== undefined && extra_amount !== null && extra_amount !== '') {
+      const parsedExtra = Number(extra_amount);
+      if (!Number.isFinite(parsedExtra) || parsedExtra < 0) {
+        return res
+          .status(400)
+          .json({ message: 'O valor adicional da prorrogação não pode ser negativo.' });
+      }
+    }
 
-    await Rental.extendRental(req.params.id as string, new_end_date, extra_amount || 0);
+    await Rental.extendRental(req.params.id as string, new_end_date, Number(extra_amount) || 0);
     res.status(200).json({ status: 'success', message: 'Aluguel prorrogado com sucesso.' });
   } catch (error) {
     console.error(error);
@@ -282,8 +356,14 @@ export const returnRental = async (req: Request, res: Response) => {
       return res.status(400).json({ message: 'Aluguel já foi finalizado ou cancelado.' });
     }
 
-    // Lê a multa do corpo da requisição (opcional)
-    const penaltyFee = parseFloat(req.body.penalty_fee) || 0;
+    // Lê a multa do corpo da requisição (opcional; ausente/zero = cálculo automático)
+    let penaltyFee = 0;
+    if (req.body.penalty_fee !== undefined && req.body.penalty_fee !== null && req.body.penalty_fee !== '') {
+      penaltyFee = Number(req.body.penalty_fee);
+      if (!Number.isFinite(penaltyFee) || penaltyFee < 0) {
+        return res.status(400).json({ message: 'A multa não pode ser um valor negativo.' });
+      }
+    }
     // Opção de tornar produtos disponíveis imediatamente
     const makeAvailable = req.body.makeAvailable === true;
 

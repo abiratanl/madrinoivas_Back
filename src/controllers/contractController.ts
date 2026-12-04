@@ -10,6 +10,14 @@ function denyStoreAccess(res: Response, message = 'Acesso negado a contratos de 
   return res.status(403).json({ message });
 }
 
+// Delivery recipients come from the request body; validate the format before
+// sending documents that carry customer PII (CPF, RG, address).
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const isValidEmail = (value: unknown): value is string =>
+  typeof value === 'string' && value.length <= 254 && EMAIL_REGEX.test(value);
+const isValidPhone = (value: unknown): value is string =>
+  typeof value === 'string' && /^\d{10,15}$/.test(value.replace(/\D/g, ''));
+
 async function contractBelongsToUserStore(
   req: Request,
   res: Response,
@@ -428,6 +436,9 @@ export const sendContractEmail = async (req: Request, res: Response) => {
     if (!email) {
       return res.status(400).json({ message: 'O e-mail do cliente é obrigatório.' });
     }
+    if (!isValidEmail(email)) {
+      return res.status(400).json({ message: 'Informe um e-mail válido.' });
+    }
 
     const contract = await ContractModel.findById(id as string);
     if (!contract) {
@@ -472,6 +483,9 @@ export const sendContractPreviewWhatsApp = async (req: Request, res: Response) =
 
     if (!phone) {
       return res.status(400).json({ message: 'O telefone do cliente é obrigatório.' });
+    }
+    if (!isValidPhone(phone)) {
+      return res.status(400).json({ message: 'Informe um telefone válido (DDD + número).' });
     }
 
     const rental = await RentalModel.findById(id as string);
@@ -562,6 +576,9 @@ export const sendContractPreviewEmail = async (req: Request, res: Response) => {
     if (!email) {
       return res.status(400).json({ message: 'O e-mail do cliente é obrigatório.' });
     }
+    if (!isValidEmail(email)) {
+      return res.status(400).json({ message: 'Informe um e-mail válido.' });
+    }
 
     const rental = await RentalModel.findById(id as string);
     if (!rental) {
@@ -609,6 +626,9 @@ export const sendContractWhatsApp = async (req: Request, res: Response) => {
 
     if (!phone) {
       return res.status(400).json({ message: 'O telefone do cliente é obrigatório.' });
+    }
+    if (!isValidPhone(phone)) {
+      return res.status(400).json({ message: 'Informe um telefone válido (DDD + número).' });
     }
 
     const contract = await ContractModel.findById(id as string);

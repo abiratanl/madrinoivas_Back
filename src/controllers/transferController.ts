@@ -41,18 +41,26 @@ export const requestTransfer = async (req: Request, res: Response) => {
       return res.status(403).json({ message: 'Acesso negado a produtos de outra loja.' });
     }
 
-    // --- LÓGICA DE TRANSAÇÃO ---
-
-    // A. Atualiza status do produto para 'transferring' (Bloqueia alugueres)
-    await Product.update(product_id, { status: 'transferring' });
-
-    // B. Cria registo de transferência
-    const newTransfer = await Transfer.create({
-      product_id,
-      from_store_id: product.store_id,
-      to_store_id,
-      requested_by: requesterId,
-    });
+    // --- LÓGICA DE TRANSAÇÃO (atômica: status do produto + registro) ---
+    let newTransfer;
+    try {
+      newTransfer = await Transfer.requestTransfer(
+        {
+          product_id,
+          from_store_id: product.store_id,
+          to_store_id,
+          requested_by: requesterId,
+        },
+        ['available'],
+      );
+    } catch (error) {
+      if ((error as Error).message === 'PRODUCT_NOT_AVAILABLE') {
+        return res
+          .status(400)
+          .json({ message: 'Produto não está mais disponível para transferência.' });
+      }
+      throw error;
+    }
 
     res.status(201).json({
       status: 'success',
@@ -61,7 +69,6 @@ export const requestTransfer = async (req: Request, res: Response) => {
     });
   } catch (error) {
     console.error('Erro ao solicitar transferência:', error);
-    // Idealmente, faríamos rollback aqui se o passo A funcionasse e o B falhasse
     res.status(500).json({ status: 'error', message: 'Erro interno ao processar transferência.' });
   }
 };
@@ -89,16 +96,20 @@ export const receiveTransfer = async (req: Request, res: Response) => {
         .json({ message: 'Apenas funcionários da loja de destino podem receber o produto.' });
     }
 
-    // --- LÓGICA DE FINALIZAÇÃO ---
-
-    // A. Atualiza o produto: Novo dono (store_id) e volta a ficar disponível
-    await Product.update(transfer.product_id, {
-      store_id: transfer.to_store_id,
-      status: 'available',
-    });
-
-    // B. Atualiza a transferência para concluída
-    await Transfer.updateStatus(transfer_id, 'completed', new Date(), userId);
+    // --- LÓGICA DE FINALIZAÇÃO (atômica: move o produto e conclui a transferência) ---
+    try {
+      await Transfer.completeTransfer(transfer_id, userId);
+    } catch (error) {
+      if ((error as Error).message === 'NOT_FOUND') {
+        return res.status(404).json({ message: 'Transferência não encontrada.' });
+      }
+      if ((error as Error).message === 'INVALID_STATUS') {
+        return res
+          .status(400)
+          .json({ message: 'Esta transferência já foi concluída ou cancelada.' });
+      }
+      throw error;
+    }
 
     res.status(200).json({
       status: 'success',
@@ -173,17 +184,27 @@ export const requestTransferFromProduct = async (req: Request, res: Response) =>
       return res.status(403).json({ message: 'Acesso negado a produtos de outra loja.' });
     }
 
-    // A. Atualiza status do produto para 'transferring'
-    await Product.update(productId as string, { status: 'transferring' });
-
-    // B. Cria registo de transferência
-    const newTransfer = await Transfer.create({
-      product_id: productId as string,
-      from_store_id: product.store_id,
-      to_store_id,
-      requested_by: requesterId,
-      notes: notes || null,
-    });
+    // Atômico: status do produto + registro da transferência
+    let newTransfer;
+    try {
+      newTransfer = await Transfer.requestTransfer(
+        {
+          product_id: productId as string,
+          from_store_id: product.store_id,
+          to_store_id,
+          requested_by: requesterId,
+          notes: notes || null,
+        },
+        allowedStatuses as ('available' | 'reserved' | 'maintenance')[],
+      );
+    } catch (error) {
+      if ((error as Error).message === 'PRODUCT_NOT_AVAILABLE') {
+        return res
+          .status(400)
+          .json({ message: 'Produto não está mais disponível para transferência.' });
+      }
+      throw error;
+    }
 
     res.status(201).json({
       status: 'success',
@@ -224,14 +245,20 @@ export const receiveTransferFromProduct = async (req: Request, res: Response) =>
         .json({ message: 'Apenas funcionários da loja de destino podem receber o produto.' });
     }
 
-    // A. Atualiza o produto: Novo dono (store_id) e volta a ficar disponível
-    await Product.update(transfer.product_id, {
-      store_id: transfer.to_store_id,
-      status: 'available',
-    });
-
-    // B. Atualiza a transferência para concluída
-    await Transfer.updateStatus(transfer_id, 'completed', new Date(), userId);
+    // Atômico: move o produto para a loja de destino e conclui a transferência
+    try {
+      await Transfer.completeTransfer(transfer_id, userId);
+    } catch (error) {
+      if ((error as Error).message === 'NOT_FOUND') {
+        return res.status(404).json({ message: 'Transferência não encontrada.' });
+      }
+      if ((error as Error).message === 'INVALID_STATUS') {
+        return res
+          .status(400)
+          .json({ message: 'Esta transferência já foi concluída ou cancelada.' });
+      }
+      throw error;
+    }
 
     res.status(200).json({
       status: 'success',

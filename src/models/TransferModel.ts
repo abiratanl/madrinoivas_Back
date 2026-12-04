@@ -1,4 +1,4 @@
-import type { Prisma, TransferStatus } from '@prisma/client';
+import type { Prisma, ProductStatus, TransferStatus } from '@prisma/client';
 
 import prisma from '../config/prisma';
 import Product from './ProductModel';
@@ -69,6 +69,13 @@ interface TransferInput {
   notes?: string | null;
 }
 
+interface TransferLockRow {
+  id: string;
+  product_id: string;
+  to_store_id: string;
+  status: string;
+}
+
 interface TransferFilters {
   store_id?: string;
   to_store_id?: string;
@@ -98,6 +105,70 @@ class TransferModel {
     });
 
     return { id: created.id, ...data, status: 'active' };
+  }
+
+  /**
+   * Atomically marks the product as 'transferring' and creates the transfer
+   * record. The conditional status update is the concurrency guard: if the
+   * product status changed since the controller read it, count === 0 and the
+   * whole transaction rolls back — a product can never have two active
+   * transfers or get stuck in 'transferring' without a transfer record.
+   * Throws Error('PRODUCT_NOT_AVAILABLE').
+   */
+  static async requestTransfer(data: TransferInput, allowedStatuses: ProductStatus[]) {
+    return prisma.$transaction(async (tx) => {
+      const updated = await tx.product.updateMany({
+        where: { id: data.product_id, status: { in: allowedStatuses } },
+        data: { status: 'transferring' },
+      });
+      if (updated.count === 0) {
+        throw new Error('PRODUCT_NOT_AVAILABLE');
+      }
+
+      const created = await tx.productTransfer.create({
+        data: {
+          product_id: data.product_id,
+          from_store_id: data.from_store_id,
+          to_store_id: data.to_store_id,
+          requested_by: data.requested_by,
+          notes: data.notes || null,
+          status: 'active',
+        },
+      });
+
+      return { id: created.id, ...data, status: 'active' };
+    });
+  }
+
+  /**
+   * Atomically completes a transfer: locks the transfer row, moves the product
+   * to the destination store and marks the transfer as completed. A concurrent
+   * receive/cancel of the same transfer fails on the status re-check.
+   * Throws Error('NOT_FOUND') or Error('INVALID_STATUS').
+   */
+  static async completeTransfer(transferId: string, userId: string): Promise<void> {
+    return prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<TransferLockRow[]>`
+        SELECT id, product_id, to_store_id, status FROM product_transfers WHERE id = ${transferId} FOR UPDATE
+      `;
+      const transfer = rows[0];
+      if (!transfer) {
+        throw new Error('NOT_FOUND');
+      }
+      if (transfer.status !== 'active') {
+        throw new Error('INVALID_STATUS');
+      }
+
+      await tx.product.updateMany({
+        where: { id: transfer.product_id },
+        data: { store_id: transfer.to_store_id, status: 'available' },
+      });
+
+      await tx.productTransfer.updateMany({
+        where: { id: transferId },
+        data: { status: 'completed', received_at: new Date(), received_by: userId },
+      });
+    });
   }
 
   static async cancelTransfer(transferId: string, userId: string) {
