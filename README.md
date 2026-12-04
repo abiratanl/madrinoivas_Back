@@ -1,9 +1,9 @@
 <a id="summary"></a>
 <br>
 
-# Madri Noivas - Backend (Node.js + MySQL + Docker) #
+# Madri Noivas - Backend (Node.js + TypeScript + PostgreSQL + Prisma + Docker) #
 
-A robust, production-ready backend application for the Madri Noivas clothing rental platform. Built with Node.js and MySQL, it features a fully Dockerized environment, JWT authentication, **Swagger documentation**, **Automated Testing**, Role-Based Access Control (RBAC), **Rate Limiting**, and a secure invite-only registration flow.
+A robust, production-ready backend application for the Madri Noivas clothing rental platform. Built with Node.js, **TypeScript**, PostgreSQL and Prisma ORM, it features a fully Dockerized environment, JWT authentication, **Swagger documentation**, **Automated Testing**, Role-Based Access Control (RBAC), **Rate Limiting**, and a secure invite-only registration flow.
 <br>
 
 ## 📋 Summary ##
@@ -33,20 +33,21 @@ A robust, production-ready backend application for the Madri Noivas clothing ren
 - **Data Integrity**: Uses **UUIDs** for primary keys and implements **Soft Deletes** (logical exclusion) to preserve data history for rental transactions and products.
 - **RBAC (Role-Based Access Control):** Native support for roles: `admin`, `proprietario` (owner), and `atendente` (staff/attendant).
 - **Invite-Only Workflow:** Public registration is disabled. Users are created via admin invites and activate their accounts via token sent to their email.
-- **Database Seeding:** Automatic database creation and population via `init.sql`.
+- **Database Migrations:** Schema versioned with **Prisma Migrate** and applied automatically on container startup.
 
 <br><a id="tech-stack"></a><br>
 
 ## 🛠️ Tech Stack &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; [⬆️](#summary) ##
 
 - **Runtime:** Node.js
+- **Language:** TypeScript (strict mode, compiled to `dist/` via `tsc`)
 - **Framework:** Express.js
-- **Database:** MySQL 8.0
-- **ORM/Driver:** mysql2 (using Promises/Connection Pool)
+- **Database:** PostgreSQL 16 (Neon in production)
+- **ORM:** Prisma (`@prisma/client` with migrations in `prisma/migrations`)
 - **Infrastructure:** Hostinger VPS (Ubuntu), Nginx Reverse Proxy, Cloudflare (DNS)
-- **Testing**: Jest, Supertest, Cross-Env
+- **Testing**: Jest, Supertest, Cross-Env (TypeScript sources transformed via `ts-jest`)
 - **Documentation**: Swagger UI, YAML
-- **Dev Tools:** Nodemon (configured for Docker hot-reloading)
+- **Dev Tools:** tsx (TypeScript watch mode), Nodemon (configured for Docker hot-reloading)
 
 ---
 <br><a id="getting-started"></a><br>
@@ -92,12 +93,25 @@ docker compose up --build
 
 The server will start at: `http://localhost:3000`
 
+### 4. TypeScript Workflow (local development) ###
+
+The entire codebase under `src/` is written in TypeScript. The most common commands are:
+
+```bash
+npm run dev        # starts the API with tsx watch (hot-reload, no build step)
+npm run typecheck  # type-checks the project without emitting files (tsc --noEmit)
+npm run build      # compiles TypeScript to dist/ (tsc)
+npm start          # runs the compiled build (node dist/server.js)
+```
+
+Note: `npm run dev` runs the `.ts` sources directly via `tsx`, while `npm start` always runs the compiled output in `dist/` — remember to run `npm run build` first when starting outside Docker.
+
 ---
 <br><a id="api-documentation"></a><br>
 
 ## 📚 API Documentation &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; [⬆️](#summary) ##
 
-The API is fully documented using Swagger (OpenAPI 3.0). The definitions are maintained in a clean `src/swagger.yaml` file.
+The API is fully documented using Swagger (OpenAPI 3.0). The definitions are maintained in `src/docs/swagger.ts`.
 
 Once the server is running, access the interactive documentation at:
 
@@ -122,13 +136,20 @@ npm install
 # Run the test command:
 npm test
 ```
-Note: The `npm test` command is configured to run tests sequentially (`--runInBand`) to avoid database race conditions.
+Note: The `npm test` command is configured to run tests sequentially (`--runInBand`) to avoid database race conditions. The test files require the TypeScript sources in `src/` directly — Jest transforms them on the fly using `ts-jest` (and `babel-jest` for the `.js` test files).
 
 ---
 
 ### 🗄️ Database & Default Users ###
 
-When running for the first time, the `init.sql` script will automatically create the `loja_db` database, the `users` table, and insert the following seed users (password hashes represent `123456`):
+The schema is managed by **Prisma Migrate** (`prisma/migrations`). When the stack starts via `docker compose up`, the API container applies the pending migrations automatically (`prisma migrate deploy`). To create the initial administrator and seed sample data:
+
+```bash
+npm run seed:admin   # creates the initial admin user
+npm run seed         # populates sample data
+```
+
+The seed creates the following users (password hashes represent `123456`):
 
 | Role | Email | Password (Hash) | 
 | :--- | :--- | :--- |
@@ -143,15 +164,20 @@ When running for the first time, the `init.sql` script will automatically create
 
 ```plaintext
 src/
-├── config/         # Database connection pool
-├── controllers/    # Request handlers (Auth, User)
+├── config/         # Prisma client (prisma.ts), multer config
+├── controllers/    # Request handlers (Auth, User, Rental, ...)
 ├── middlewares/    # Auth (JWT), Rate Limit, and RBAC logic
-├── models/         # Database queries (SQL)
+├── models/         # Data access layer (Prisma queries)
 ├── routes/         # API Route definitions
-├── utils/          # Helper scripts
-├── app.js          # Express app setup
-├── server.js       # Entry point
-└── swagger.yaml    # OpenAPI Documentation
+├── services/       # Email, upload and contract services
+├── types/          # Shared TypeScript types/interfaces
+├── docs/           # swagger.ts (OpenAPI 3.0 definitions)
+├── utils/          # Helper scripts (env validation)
+├── app.ts          # Express app setup
+└── server.ts       # Entry point
+prisma/
+├── schema.prisma   # Data model definition
+└── migrations/     # Versioned SQL migrations (Prisma Migrate)
 tests/
 ├── auth.test.js           # Login & Token logic
 ├── integration.test.js    # End-to-end DB tests
@@ -221,22 +247,14 @@ Open `package.json` and update the `name`, `version`, and `description` fields t
 **2. Security Configuration (.env)**
 In your `.env` file (created from `.env.example`), **you must change**:
 * `JWT_SECRET`: Generate a new long random string (e.g., using `openssl rand -base64 32`).
-* `DB_PASSWORD`: Set a strong password for the database root user.
-* `DB_NAME`: Change this to a unique name for your project (e.g., `madrinoivas_db`).
+* `DATABASE_URL`: Point to your own PostgreSQL database (e.g., a new Neon project).
 
-**3. Database Renaming (Crucial Step)**
-If you changed `DB_NAME` in the `.env` file, you **must** manually update it in two other files to ensure the connection works:
+**3. Database Setup**
+With `DATABASE_URL` configured, create the schema and the initial admin:
 
-**A. In** `docker-compose.yml`:
-```yaml
-    environment:
-      MYSQL_DATABASE: madrinoivas_db  # <--- Change this
-```
-
-**B. In** `init.sql`:
-```sql
-CREATE DATABASE IF NOT EXISTS madrinoivas_db; -- <--- Change this
-USE madrinoivas_db;                           -- <--- Change this
+```bash
+npm run prisma:migrate   # applies the migrations (prisma migrate dev)
+npm run seed:admin       # creates the initial admin user
 ```
 
 **4. Re-initialize Git**
@@ -255,13 +273,13 @@ git commit -m "initial commit"
 
 ## 🛠 Troubleshooting   &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; [⬆️](#summary) ##
 
-**MySQL Port Conflict (3306)**
-If you already have a MySQL instance running locally on port **3306**, the Docker container will fail to start.
-* **Symptom**:  The `docker compose up` command displays the error: `Bind for 0.0.0.0:3306 failed: port is already allocated`.
-* **Solution**: Modify the ports section in `docker-compose.yml` to map to `3307:3306`, and update `DB_PORT=3307` in your `.env` file. The test script is configured to adapt to this change automatically.
+**PostgreSQL Port Conflict (5432)**
+If you already have a PostgreSQL instance running locally on port **5432**, the Docker container will fail to start.
+* **Symptom**:  The `docker compose up` command displays the error: `Bind for 0.0.0.0:5432 failed: port is already allocated`.
+* **Solution**: The compose file already maps the container to `5433:5432` by default; adjust `DB_PORT_EXTERNAL` in your `.env` if needed and point `DATABASE_URL` at the same port.
 
-**Connection Error During Tests (ECONNREFUSED)**
-Check if the database container is active using `docker ps`. Make sure the `src/config/database.js` file is properly reading the `process.env.DB_PORT` variable.
+**Connection Error During Tests (ECONNREFUSED / Prisma can't reach the database)**
+Check that `DATABASE_URL` (or `DATABASE_URL_TEST` for the Jest suite) is correct and that the database is reachable. For the integration tests, `tests/setup.js` swaps `DATABASE_URL` for `DATABASE_URL_TEST` when `NODE_ENV=test`.
 
 ---
 <br>

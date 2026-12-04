@@ -1,0 +1,597 @@
+// Madri Noivas — PostgreSQL (Neon) schema
+// Migrated from MySQL (init.sql). Field names are kept in snake_case on purpose
+// so Prisma results preserve the existing API JSON contracts (snake_case keys).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// ENUMS (mirror of the MySQL ENUM columns)
+// ============================================
+
+enum UserRole {
+  admin
+  owner
+  attendant
+  customer
+  local_manager
+}
+
+enum AddressType {
+  residential
+  commercial
+  billing
+  delivery
+  event_venue
+}
+
+enum ContactType {
+  mobile
+  whatsapp
+  landline
+  email
+  instagram
+  facebook
+}
+
+enum ProductStatus {
+  available
+  reserved
+  rented
+  laundry
+  maintenance
+  transferring
+  discarded
+}
+
+enum ProductLogAction {
+  sent_to_laundry
+  returned_from_laundry
+  sent_to_repair
+  returned_from_repair
+  damaged
+}
+
+enum TransferStatus {
+  active
+  completed
+  cancelled
+}
+
+enum BannerButtonVariant {
+  primary
+  outline
+  ghost
+}
+
+enum BannerOverlayPosition {
+  left
+  center
+  right
+}
+
+enum RentalDeliveryType {
+  pickup_store
+  delivery
+  shipping
+}
+
+enum RentalStatus {
+  budget
+  reserved
+  picked_up
+  returned
+  late
+  cancelled
+}
+
+enum InstallmentStatus {
+  pending
+  partially_paid
+  paid
+  overdue
+  cancelled
+}
+
+enum InstallmentType {
+  installment
+  penalty
+}
+
+enum PaymentType {
+  entry
+  installment
+  spontaneous
+  pickup_balance
+}
+
+enum PaymentMethod {
+  cash
+  credit_card
+  debit_card
+  pix
+  bank_transfer
+}
+
+enum PaymentStatus {
+  confirmed
+  cancelled
+}
+
+enum DeliveryStatus {
+  pending
+  sent
+  failed
+}
+
+enum ContractStatus {
+  draft
+  pending_signature
+  signed
+  cancelled
+}
+
+// ============================================
+// MODELS
+// ============================================
+
+model Store {
+  id              String   @id @default(uuid())
+  name            String   @db.VarChar(255)
+  cnpj            String?  @db.VarChar(18)
+  is_active       Boolean  @default(true)
+  owner_name      String?  @db.VarChar(255)
+  owner_cpf       String?  @db.VarChar(14)
+  owner_signature String?  @db.Text
+  created_at      DateTime? @default(now()) @db.Timestamp(6)
+  updated_at      DateTime? @default(now()) @updatedAt @db.Timestamp(6)
+
+  users            User[]
+  customers        Customer[]
+  addresses        Address[]
+  contacts         Contact[]
+  collections      Collection[]
+  products         Product[]
+  product_logs     ProductLog[]
+  transfers_from   ProductTransfer[] @relation("TransferFromStore")
+  transfers_to     ProductTransfer[] @relation("TransferToStore")
+  banners          Banner[]
+  rentals          Rental[]
+
+  @@map("stores")
+}
+
+model User {
+  id                     String    @id @default(uuid())
+  name                   String    @db.VarChar(255)
+  email                  String    @unique @db.VarChar(255)
+  password               String    @db.VarChar(255)
+  role                   UserRole  @default(customer)
+  store_id               String?
+  is_active              Boolean?  @default(true)
+  must_change_password   Boolean?  @default(true)
+  password_reset_token   String?   @db.VarChar(255)
+  password_reset_expires DateTime? @db.Timestamp(6)
+  created_at             DateTime? @default(now()) @db.Timestamp(6)
+  deleted_at             DateTime? @db.Timestamp(6)
+  avatar                 String?   @db.VarChar(255)
+
+  store                    Store?            @relation(fields: [store_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_users_store")
+  customers                Customer[]
+  product_logs             ProductLog[]
+  transfers_requested      ProductTransfer[] @relation("TransferRequestedBy")
+  transfers_received       ProductTransfer[] @relation("TransferReceivedBy")
+  rentals                  Rental[]
+  payments                 Payment[]
+  payments_cancelled       Payment[]         @relation("PaymentCancelledBy")
+  receipts_created         Receipt[]         @relation("ReceiptCreatedBy")
+  contracts_created        Contract[]        @relation("ContractCreatedBy")
+
+  @@index([store_id], map: "idx_users_store")
+  @@map("users")
+}
+
+model Customer {
+  id           String    @id @default(uuid())
+  user_id      String?
+  store_id     String?
+  name         String    @db.VarChar(255)
+  rg           String?   @unique(map: "rg_UNIQUE") @db.VarChar(12)
+  cpf          String?   @unique @db.VarChar(14)
+  birth_date   DateTime? @db.Date
+  measurements Json?
+  notes        String?   @db.Text
+  created_at   DateTime? @default(now()) @db.Timestamp(6)
+  is_active    Boolean?  @default(true)
+  // NOTE: was varchar(45) in MySQL (schema bug); normalized to timestamp in PostgreSQL
+  deleted_at   DateTime? @db.Timestamp(6)
+
+  user      User?      @relation(fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_customers_user")
+  store     Store?     @relation(fields: [store_id], references: [id], onDelete: SetNull, map: "fk_customers_store")
+  addresses Address[]
+  contacts  Contact[]
+  rentals   Rental[]
+  receipts  Receipt[]
+  contracts Contract[]
+
+  @@index([store_id], map: "idx_customers_store")
+  @@index([user_id], map: "idx_customers_user")
+  @@map("customers")
+}
+
+model Address {
+  id          String      @id @default(uuid())
+  customer_id String?
+  store_id    String?
+  type        AddressType @default(residential)
+  label       String?     @db.VarChar(50)
+  zip_code    String      @db.VarChar(10)
+  street      String      @db.VarChar(255)
+  number      String      @db.VarChar(20)
+  complement  String?     @db.VarChar(100)
+  neighborhood String?    @db.VarChar(100)
+  city        String      @db.VarChar(100)
+  state       String      @db.Char(2)
+  is_default  Boolean?    @default(false)
+  created_at  DateTime?   @default(now()) @db.Timestamp(6)
+  updated_at  DateTime?   @default(now()) @updatedAt @db.Timestamp(6)
+
+  customer Customer? @relation(fields: [customer_id], references: [id], onDelete: Cascade, map: "fk_addresses_customer")
+  store    Store?    @relation(fields: [store_id], references: [id], onDelete: Cascade, map: "fk_addresses_store")
+  rentals  Rental[]
+
+  @@index([city], map: "idx_address_city")
+  @@index([customer_id], map: "idx_addresses_customer")
+  @@index([store_id], map: "idx_addresses_store")
+  @@map("addresses")
+}
+
+model Contact {
+  id          String      @id @default(uuid())
+  customer_id String?
+  store_id    String?
+  type        ContactType @default(whatsapp)
+  value       String      @db.VarChar(255)
+  is_primary  Boolean?    @default(false)
+  created_at  DateTime?   @default(now()) @db.Timestamp(6)
+  updated_at  DateTime?   @default(now()) @updatedAt @db.Timestamp(6)
+
+  customer Customer? @relation(fields: [customer_id], references: [id], onDelete: Cascade, map: "fk_contacts_customer")
+  store    Store?    @relation(fields: [store_id], references: [id], onDelete: Cascade, map: "fk_contacts_store")
+
+  @@index([customer_id], map: "idx_contacts_customer")
+  @@index([store_id], map: "idx_contacts_store")
+  @@map("contacts")
+}
+
+model Category {
+  id          String   @id @default(uuid())
+  parent_id   String?
+  name        String   @db.VarChar(100)
+  description String?  @db.Text
+  created_at  DateTime? @default(now()) @db.Timestamp(6)
+  updated_at  DateTime? @default(now()) @updatedAt @db.Timestamp(6)
+
+  parent   Category?  @relation("CategoryHierarchy", fields: [parent_id], references: [id], onDelete: SetNull, map: "fk_categories_parent")
+  children Category[] @relation("CategoryHierarchy")
+  products Product[]
+
+  @@index([parent_id], map: "idx_categories_parent")
+  @@map("categories")
+}
+
+model Collection {
+  id              String    @id @default(uuid())
+  store_id        String
+  name            String    @db.VarChar(100)
+  slug            String    @db.VarChar(120)
+  description     String?   @db.Text
+  cover_image_url String?   @db.VarChar(255)
+  position        Int?      @default(0)
+  is_active       Boolean?  @default(true)
+  start_at        DateTime? @db.Timestamp(6)
+  end_at          DateTime? @db.Timestamp(6)
+  created_at      DateTime? @default(now()) @db.Timestamp(6)
+  updated_at      DateTime? @default(now()) @updatedAt @db.Timestamp(6)
+
+  store    Store     @relation(fields: [store_id], references: [id], onDelete: Cascade, map: "fk_collections_store")
+  products Product[]
+  banners  Banner[]
+
+  @@unique([store_id, slug], map: "uk_collections_store_slug")
+  @@index([store_id, is_active, position], map: "idx_collections_active_position")
+  @@index([store_id], map: "idx_collections_store")
+  @@map("collections")
+}
+
+model Product {
+  id            String        @id @default(uuid())
+  store_id      String
+  category_id   String?
+  code          String        @db.VarChar(50)
+  name          String        @db.VarChar(255)
+  description   String?       @db.Text
+  size          String?       @db.VarChar(10)
+  color         String?       @db.VarChar(50)
+  brand         String?       @db.VarChar(100)
+  purchase_price Decimal?     @default(0) @db.Decimal(10, 2)
+  rental_price  Decimal       @default(0) @db.Decimal(10, 2)
+  status        ProductStatus @default(available)
+  retired_at    DateTime?     @db.Timestamp(6)
+  created_at    DateTime?     @default(now()) @db.Timestamp(6)
+  updated_at    DateTime?     @default(now()) @updatedAt @db.Timestamp(6)
+  is_featured   Boolean?      @default(false)
+  collection_id String?
+
+  store      Store             @relation(fields: [store_id], references: [id], onDelete: Cascade, map: "fk_products_store")
+  category   Category?         @relation(fields: [category_id], references: [id], onDelete: SetNull, map: "fk_products_category")
+  collection Collection?       @relation(fields: [collection_id], references: [id], onDelete: SetNull, map: "fk_products_collection")
+  images     ProductImage[]
+  logs       ProductLog[]
+  transfers  ProductTransfer[]
+  rental_items RentalItem[]
+
+  @@unique([code, store_id], map: "unique_code_store")
+  @@index([status], map: "idx_product_status")
+  @@index([store_id], map: "idx_products_store")
+  @@index([category_id], map: "idx_products_category")
+  @@index([is_featured], map: "idx_featured")
+  @@index([collection_id], map: "idx_products_collection")
+  @@map("products")
+}
+
+model ProductImage {
+  id         String   @id @default(uuid())
+  product_id String
+  url_thumb  String   @db.VarChar(255)
+  url_full   String   @db.VarChar(255)
+  is_main    Boolean? @default(false)
+  created_at DateTime? @default(now()) @db.Timestamp(6)
+
+  product Product @relation(fields: [product_id], references: [id], onDelete: Cascade, map: "fk_product_images_product")
+
+  @@index([product_id], map: "idx_product_images_product")
+  @@map("product_images")
+}
+
+model ProductLog {
+  id          String          @id @default(uuid())
+  product_id  String
+  store_id    String
+  user_id     String
+  action      ProductLogAction
+  cost        Decimal?        @default(0) @db.Decimal(10, 2)
+  description String?         @db.Text
+  created_at  DateTime?       @default(now()) @db.Timestamp(6)
+
+  product Product @relation(fields: [product_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_logs_product")
+  store   Store   @relation(fields: [store_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_logs_store")
+  user    User    @relation(fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_logs_user")
+
+  @@index([product_id], map: "idx_logs_product")
+  @@index([store_id], map: "idx_logs_store")
+  @@index([user_id], map: "idx_logs_user")
+  @@map("product_logs")
+}
+
+model ProductTransfer {
+  id            String          @id @default(uuid())
+  product_id    String
+  from_store_id String
+  to_store_id   String
+  requested_by  String
+  received_by   String?
+  status        TransferStatus  @default(active)
+  notes         String?         @db.Text
+  requested_at  DateTime?       @default(now()) @db.Timestamp(6)
+  received_at   DateTime?       @db.Timestamp(6)
+  cancelled_by  String?
+  cancelled_at  DateTime?       @db.Timestamp(6)
+
+  product        Product @relation(fields: [product_id], references: [id], onDelete: Cascade, map: "fk_transfers_product")
+  from_store     Store   @relation("TransferFromStore", fields: [from_store_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_transfers_from")
+  to_store       Store   @relation("TransferToStore", fields: [to_store_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_transfers_to")
+  requested_user User    @relation("TransferRequestedBy", fields: [requested_by], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_transfers_requested_by")
+  received_user  User?   @relation("TransferReceivedBy", fields: [received_by], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_transfers_received_by")
+
+  @@index([product_id], map: "idx_transfers_product")
+  @@index([from_store_id], map: "idx_transfers_from")
+  @@index([to_store_id], map: "idx_transfers_to")
+  @@index([requested_by], map: "idx_transfers_requested_by")
+  @@index([received_by], map: "idx_transfers_received_by")
+  @@map("product_transfers")
+}
+
+model Banner {
+  id               String                @id @default(uuid())
+  store_id         String
+  title            String?               @db.VarChar(100)
+  image_url        String                @db.VarChar(255)
+  link_url         String?               @db.VarChar(255)
+  position         Int?                  @default(0)
+  is_active        Boolean?              @default(true)
+  created_at       DateTime?             @default(now()) @db.Timestamp(6)
+  subtitle         String?               @db.VarChar(255)
+  button_text      String?               @db.VarChar(50)
+  button_variant   BannerButtonVariant?  @default(primary)
+  overlay_position BannerOverlayPosition? @default(center)
+  overlay_bg_color String?               @db.VarChar(7)
+  text_color       String?               @default("#FFFFFF") @db.VarChar(7)
+  start_at         DateTime?             @db.Timestamp(6)
+  end_at           DateTime?             @db.Timestamp(6)
+  target_blank     Boolean?              @default(false)
+  mobile_image_url String?               @db.VarChar(255)
+  updated_at       DateTime?             @default(now()) @updatedAt @db.Timestamp(6)
+  collection_id    String?
+
+  store      Store       @relation(fields: [store_id], references: [id], onDelete: Cascade, map: "fk_banners_store")
+  collection Collection? @relation(fields: [collection_id], references: [id], onDelete: SetNull, map: "fk_banners_collection")
+
+  @@index([store_id, is_active, position], map: "idx_banners_active_position")
+  @@index([store_id], map: "idx_banners_store")
+  @@index([collection_id], map: "idx_banners_collection")
+  @@map("banners")
+}
+
+model Rental {
+  id                  String             @id @default(uuid())
+  store_id            String
+  customer_id         String
+  user_id             String
+  delivery_address_id String?
+  delivery_type       RentalDeliveryType? @default(pickup_store)
+  start_date          DateTime           @db.Timestamp(6)
+  fitting_date        DateTime?          @db.Timestamp(6)
+  end_date_scheduled  DateTime           @db.Timestamp(6)
+  end_date_real       DateTime?          @db.Timestamp(6)
+  laundry_days_needed Int?               @default(2)
+  status              RentalStatus       @default(budget)
+  total_amount        Decimal            @default(0) @db.Decimal(10, 2)
+  discount            Decimal?           @default(0) @db.Decimal(10, 2)
+  penalty_fee         Decimal?           @default(0) @db.Decimal(10, 2)
+  notes               String?            @db.Text
+  created_at          DateTime?          @default(now()) @db.Timestamp(6)
+  updated_at          DateTime?          @default(now()) @updatedAt @db.Timestamp(6)
+
+  store            Store          @relation(fields: [store_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_rentals_store")
+  customer         Customer       @relation(fields: [customer_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_rentals_customer")
+  user             User           @relation(fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_rentals_user")
+  delivery_address Address?       @relation(fields: [delivery_address_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_rentals_address")
+  items            RentalItem[]
+  installments     Installment[]
+  payments         Payment[]
+  contracts        Contract[]
+
+  @@index([start_date, end_date_scheduled], map: "idx_rentals_dates")
+  @@index([store_id], map: "idx_rentals_store")
+  @@index([customer_id], map: "idx_rentals_customer")
+  @@index([user_id], map: "idx_rentals_user")
+  @@index([delivery_address_id], map: "idx_rentals_address")
+  @@index([status, id], map: "idx_rentals_status_id")
+  @@map("rentals")
+}
+
+model RentalItem {
+  id         String   @id @default(uuid())
+  rental_id  String
+  product_id String
+  quantity   Int      @default(1)
+  unit_price Decimal  @db.Decimal(10, 2)
+  created_at DateTime? @default(now()) @db.Timestamp(6)
+
+  rental  Rental  @relation(fields: [rental_id], references: [id], onDelete: Cascade, map: "fk_rental_items_rental")
+  product Product @relation(fields: [product_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_rental_items_product")
+
+  @@index([rental_id], map: "idx_rental_items_rental")
+  @@index([product_id], map: "idx_rental_items_product")
+  @@map("rental_items")
+}
+
+model Installment {
+  id                 String            @id @default(uuid())
+  rental_id          String
+  number             Int
+  total_installments Int
+  value              Decimal           @db.Decimal(10, 2)
+  due_date           DateTime          @db.Date
+  amount_paid        Decimal?          @default(0) @db.Decimal(10, 2)
+  paid_at            DateTime?         @db.Timestamp(6)
+  status             InstallmentStatus @default(pending)
+  type               InstallmentType?  @default(installment)
+  notes              String?           @db.Text
+  created_at         DateTime?         @default(now()) @db.Timestamp(6)
+  updated_at         DateTime?         @default(now()) @updatedAt @db.Timestamp(6)
+
+  rental   Rental    @relation(fields: [rental_id], references: [id], onDelete: Cascade, map: "fk_installments_rental")
+  payments Payment[]
+
+  @@index([due_date, status], map: "idx_installments_due")
+  @@index([rental_id], map: "idx_installments_rental")
+  @@index([rental_id, status], map: "idx_installments_rental_status")
+  @@map("installments")
+}
+
+model Payment {
+  id                  String        @id @default(uuid())
+  rental_id           String
+  installment_id      String?
+  user_id             String
+  amount              Decimal       @db.Decimal(10, 2)
+  type                PaymentType   @default(spontaneous)
+  payment_method      PaymentMethod
+  paid_at             DateTime?     @default(now()) @db.Timestamp(6)
+  cancelled_at        DateTime?     @db.Timestamp(6)
+  cancelled_by        String?
+  cancellation_reason String?       @db.Text
+  notes               String?       @db.Text
+  status              PaymentStatus @default(confirmed)
+
+  rental       Rental       @relation(fields: [rental_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_payments_rental")
+  installment  Installment? @relation(fields: [installment_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_payments_installment")
+  user         User         @relation(fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_payments_user")
+  cancelled_user User?      @relation("PaymentCancelledBy", fields: [cancelled_by], references: [id], onDelete: SetNull, map: "fk_payments_cancelled_by")
+  receipts     Receipt[]
+
+  @@index([rental_id], map: "idx_payments_rental")
+  @@index([installment_id], map: "idx_payments_installment")
+  @@index([user_id], map: "idx_payments_user")
+  @@index([cancelled_by], map: "idx_payments_cancelled_by")
+  @@map("payments")
+}
+
+model Receipt {
+  id                       String         @id @default(uuid())
+  payment_id               String
+  customer_id              String
+  amount                   Decimal        @db.Decimal(10, 2)
+  payment_method           String         @db.VarChar(20)
+  issued_at                DateTime       @db.Timestamp(6)
+  created_by               String?
+  whatsapp_delivery_status DeliveryStatus @default(pending)
+  created_at               DateTime?      @default(now()) @db.Timestamp(6)
+
+  payment  Payment  @relation(fields: [payment_id], references: [id], onDelete: Cascade, map: "fk_receipts_payment")
+  customer Customer @relation(fields: [customer_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_receipts_customer")
+  creator  User?    @relation("ReceiptCreatedBy", fields: [created_by], references: [id], onDelete: SetNull, map: "fk_receipts_created_by")
+
+  @@index([payment_id], map: "idx_receipts_payment")
+  @@index([customer_id], map: "idx_receipts_customer")
+  @@index([created_by], map: "idx_receipts_created_by")
+  @@map("receipts")
+}
+
+model Contract {
+  id                       String         @id @default(uuid())
+  rental_id                String
+  customer_id              String
+  status                   ContractStatus @default(draft)
+  contract_number          String?        @unique(map: "uq_contracts_contract_number") @db.VarChar(50)
+  lessee_signature         String?        @db.Text
+  document_hash            String         @db.VarChar(64)
+  signed_at                DateTime?      @db.Timestamp(6)
+  signer_ip                String?        @db.VarChar(45)
+  device_user_agent        String?        @db.Text
+  draft_pdf_path           String?        @db.VarChar(255)
+  signed_pdf_path          String?        @db.VarChar(255)
+  notes                    String?        @db.Text
+  issued_at                DateTime       @db.Timestamp(6)
+  created_by               String?
+  whatsapp_delivery_status DeliveryStatus @default(pending)
+  email_delivery_status    DeliveryStatus @default(pending)
+  created_at               DateTime?      @default(now()) @db.Timestamp(6)
+
+  rental   Rental   @relation(fields: [rental_id], references: [id], onDelete: Cascade, map: "fk_contracts_rental")
+  customer Customer @relation(fields: [customer_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_contracts_customer")
+  creator  User?    @relation("ContractCreatedBy", fields: [created_by], references: [id], onDelete: SetNull, map: "fk_contracts_created_by")
+
+  @@index([rental_id], map: "idx_contracts_rental")
+  @@index([customer_id], map: "idx_contracts_customer")
+  @@index([created_by], map: "idx_contracts_created_by")
+  @@map("contracts")
+}

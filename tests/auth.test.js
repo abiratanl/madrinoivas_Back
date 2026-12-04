@@ -4,7 +4,7 @@ require('dotenv').config();
 const request = require('supertest');
 const { v4: uuidv4 } = require('uuid');
 const app = require('../src/app');
-const db = require('../src/config/database');
+const prisma = require('../src/config/prisma');
 const bcrypt = require('bcryptjs');
 
 const testUser = {
@@ -20,29 +20,24 @@ let authToken;
 
 describe('AUTHENTICATION (AUTH) TESTS', () => {
   beforeAll(async () => {
-    // Limpeza inicial
-    if (db && db.query) {
-      await db.query('DELETE FROM users WHERE email = ?', [testUser.email]);
-    }
+    // Initial cleanup
+    await prisma.user.deleteMany({ where: { email: testUser.email } });
 
     try {
       const hashedPassword = await bcrypt.hash(testUser.password, 10);
-      
-      // === CORREÇÃO AQUI ===
-      // Adicionamos store_id na query SQL para evitar erro de coluna
-      const insertQuery = `
-        INSERT INTO users (id, store_id, name, email, password, role, is_active, must_change_password)
-        VALUES (?, ?, ?, ?, ?, ?, true, false)
-      `;
-      
-      await db.query(insertQuery, [
-        testUser.id,
-        testUser.store_id, // <--- Passando NULL
-        testUser.name,
-        testUser.email,
-        hashedPassword,
-        testUser.role,
-      ]);
+
+      await prisma.user.create({
+        data: {
+          id: testUser.id,
+          store_id: testUser.store_id,
+          name: testUser.name,
+          email: testUser.email,
+          password: hashedPassword,
+          role: testUser.role,
+          is_active: true,
+          must_change_password: false,
+        },
+      });
     } catch (error) {
       console.error('Failed to setup Auth Test user:', error);
       throw error;
@@ -50,8 +45,8 @@ describe('AUTHENTICATION (AUTH) TESTS', () => {
   });
 
   afterAll(async () => {
-    await db.query('DELETE FROM users WHERE email = ?', [testUser.email]);
-    // await db.end(); // Cuidado com conflito de pool se tiver outros testes
+    await prisma.user.deleteMany({ where: { email: testUser.email } });
+    await prisma.$disconnect();
   });
 
   it('Should successfully log in and return a JWT token (200)', async () => {
@@ -65,10 +60,10 @@ describe('AUTHENTICATION (AUTH) TESTS', () => {
 
     expect(response.body.status).toBe('success');
     expect(response.body.token).toBeDefined();
-    
+
     // Opcional: Verificar se o user retornado tem a estrutura nova
     expect(response.body.data.user).toHaveProperty('store_id');
-    
+
     authToken = response.body.token;
   });
 

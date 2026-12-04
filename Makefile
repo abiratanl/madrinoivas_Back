@@ -27,8 +27,8 @@ seed: ## Creates the initial administrator user.
 shell: ## Enter the API container terminal.
 	docker exec -it $$(docker ps -qf "name=-api-") sh
 
-db-shell: ## Access the MySQL terminal inside the container.
-	docker exec -it $$(docker ps -qf "name=-db-") mysql -u root -p$(DB_PASSWORD)
+db-shell: ## Access the PostgreSQL terminal inside the container.
+	docker exec -it $$(docker ps -qf "name=-db-") psql -U $(or $(POSTGRES_USER),postgres) -d $(or $(POSTGRES_DB),madri_db)
 
 clean: ## Clear node_modules, containers, and volumes (CAUTION!)
 	docker compose down -v
