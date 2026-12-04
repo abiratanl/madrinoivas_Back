@@ -119,6 +119,8 @@ async function sendViaEvolutionApi({ phone, filePath, fileName, caption }: Gatew
         'Content-Type': 'application/json',
         apikey: process.env.WHATSAPP_API_TOKEN,
       },
+      // A hanging gateway must not hold the receipt/contract flow forever
+      timeout: 20000,
     },
   );
 }
@@ -144,5 +146,6 @@ async function sendViaMultipartGateway({
     },
     maxContentLength: Infinity,
     maxBodyLength: Infinity,
+    timeout: 20000,
   });
 }

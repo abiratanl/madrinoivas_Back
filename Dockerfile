@@ -1,4 +1,4 @@
-FROM node:18-alpine
+FROM node:22-alpine
 
 # Create the folder and set the permissions before switching users.
 RUN mkdir -p /home/node/app && chown -R node:node /home/node/app

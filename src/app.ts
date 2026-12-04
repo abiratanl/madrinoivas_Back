@@ -1,5 +1,6 @@
 import express, { ErrorRequestHandler } from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
 //import swaggerUi from 'swagger-ui-express';
 
 // --- DOCUMENTATION IMPORT ---
@@ -25,6 +26,11 @@ const app = express();
 app.set('trust proxy', 1);
 const swaggerPath = '/api-docs';
 
+// Security headers (X-Content-Type-Options, X-Frame-Options, HSTS, etc.).
+// CSP stays off outside production so the dev-only /api-docs page (inline
+// script + CDN assets) keeps working; the API itself returns JSON only.
+app.use(helmet({ contentSecurityPolicy: process.env.NODE_ENV === 'production' ? undefined : false }));
+
 // --- CORS CONFIGURATION ---
 
 const localhostRegex = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
@@ -32,6 +38,10 @@ const localhostRegex = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 const productionRegex = /^https?:\/\/(www\.)?madrinoivas\.com\.br$/;
 
 const ngrokRegex = /^https:\/\/[a-z0-9-]+\.ngrok-free\.dev$/;
+
+// Localhost and throwaway ngrok tunnels are development conveniences — in
+// production only the real domain is accepted (with credentials enabled).
+const isProduction = process.env.NODE_ENV === 'production';
 
 app.use(
   cors({
@@ -41,7 +51,11 @@ app.use(
         return callback(null, true);
       }
 
-      if (localhostRegex.test(origin) || productionRegex.test(origin) || ngrokRegex.test(origin)) {
+      if (productionRegex.test(origin)) {
+        return callback(null, true);
+      }
+
+      if (!isProduction && (localhostRegex.test(origin) || ngrokRegex.test(origin))) {
         return callback(null, true);
       }
 
@@ -129,12 +143,19 @@ app.use('/api/rentals', rentalRoutes);
 app.use('/api/stores', storeRoutes);
 app.use('/api/transfers', transferRoutes);
 
+// --- 404 FOR UNKNOWN API ROUTES (JSON, no HTML/stack from the Express default) ---
+app.use('/api', (_req, res) => {
+  res.status(404).json({ status: 'error', message: 'Rota não encontrada.' });
+});
+
 // --- GLOBAL ERROR HANDLER ---
 const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
+  // Log the stack server-side only; the client receives a generic message.
   console.error(err.stack);
-  res.status(500).json({
+  const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 500;
+  res.status(status).json({
     status: 'error',
-    message: 'Erro interno do Servidor.',
+    message: status === 500 ? 'Erro interno do Servidor.' : 'Requisição inválida.',
   });
 };
 app.use(errorHandler);
