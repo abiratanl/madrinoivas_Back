@@ -2,11 +2,13 @@ import { Router } from 'express';
 
 import * as customerController from '../controllers/customerController';
 import { protect, restrictTo } from '../middlewares/authMiddleware';
+import { requireStoreScope } from '../middlewares/storeScopeMiddleware';
 
 const router = Router();
 
 router.use(protect);
 router.use(restrictTo('admin', 'owner', 'local_manager', 'attendant'));
+router.use(requireStoreScope);
 
 router.get('/', customerController.getAllCustomers);
 router.get('/:id', customerController.getCustomerById);

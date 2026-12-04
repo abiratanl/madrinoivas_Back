@@ -8,6 +8,13 @@ import {
 } from '../middlewares/storeScopeMiddleware';
 import Product from '../models/ProductModel';
 
+// Statuses a user may set directly through the product form. Stock-affecting
+// statuses (rented/reserved/transferring) are managed by the rental/transfer flows.
+const SETTABLE_PRODUCT_STATUSES = ['available', 'laundry', 'maintenance', 'discarded'];
+
+const isValidProductStatus = (value: unknown): boolean =>
+  typeof value === 'string' && SETTABLE_PRODUCT_STATUSES.includes(value);
+
 export const getAllProducts = async (req: Request, res: Response) => {
   try {
     const filters: {
@@ -109,6 +116,13 @@ export const createProduct = async (req: Request, res: Response) => {
         .json({ status: 'error', message: 'Nome, Código e Preço são obrigatórios.' });
     }
 
+    if (status && !isValidProductStatus(status)) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Status de produto inválido.',
+      });
+    }
+
     // --- STORE PERMISSION LOGIC (CHANGE HERE) ---
     let finalStoreId: string | null | undefined;
 
@@ -182,13 +196,26 @@ export const updateProduct = async (req: Request, res: Response) => {
       delete data.store_id;
     }
 
+    if (data.status !== undefined && !isValidProductStatus(data.status)) {
+      return res.status(400).json({ status: 'error', message: 'Status de produto inválido.' });
+    }
+
     // 1. Update text data
     await Product.update(id as string, data);
 
     // 2. Manage images: delete removed, add new
-    const keepIds: string[] = req.body.existing_photo_ids
-      ? (JSON.parse(req.body.existing_photo_ids) as string[])
-      : [];
+    let keepIds: string[] = [];
+    if (req.body.existing_photo_ids) {
+      try {
+        const parsed: unknown = JSON.parse(req.body.existing_photo_ids);
+        if (!Array.isArray(parsed)) throw new Error('not an array');
+        keepIds = parsed as string[];
+      } catch {
+        return res
+          .status(400)
+          .json({ status: 'error', message: 'Lista de fotos existentes inválida.' });
+      }
+    }
 
     // Delete from R2 and DB images not in keep list
     await Product.deleteImages(id as string, keepIds);

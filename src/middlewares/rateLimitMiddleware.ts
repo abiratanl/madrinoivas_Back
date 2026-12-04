@@ -26,6 +26,17 @@ const loginLimiterConfig = rateLimit({
   },
 });
 
+// Same 5/15min budget for credential-sensitive flows: prevents email bombing
+// via forgot-password and brute-force/abuse on reset/change-password.
+const sensitiveAuthLimiterConfig = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: isForcedLimitTest ? 5 : isDev ? 1000 : 5,
+  message: {
+    status: 'error',
+    message: 'Muitas tentativas. Tente novamente mais tarde.',
+  },
+});
+
 /**
  * Smart wrapper: skips the rate limiter during test runs unless the
  * rate-limit behavior itself is under test (TEST_RATE_LIMIT=true).
@@ -42,3 +53,4 @@ const limiterWrapper = (limiterInstance: RequestHandler): RequestHandler => {
 
 export const apiLimiter = limiterWrapper(apiLimiterConfig);
 export const loginLimiter = limiterWrapper(loginLimiterConfig);
+export const sensitiveAuthLimiter = limiterWrapper(sensitiveAuthLimiterConfig);

@@ -116,7 +116,7 @@ describe('Route authorization and store scoping', () => {
       expect(CustomerModel.findById).not.toHaveBeenCalled();
 
       mockUser = { id: 'manager-1', role: 'local_manager', storeId: 'store-A' };
-      CustomerModel.findById.mockResolvedValue({ id: 'customer-1' });
+      CustomerModel.findById.mockResolvedValue({ id: 'customer-1', store_id: 'store-A' });
       CustomerModel.hardDelete.mockResolvedValue(true);
 
       const allowed = await request(app).delete('/api/customers/customer-1/hard');
@@ -366,8 +366,7 @@ describe('Route authorization and store scoping', () => {
         .send({ transfer_id: 'transfer-B' });
 
       expect(res.statusCode).toBe(403);
-      expect(ProductModel.update).not.toHaveBeenCalled();
-      expect(TransferModel.updateStatus).not.toHaveBeenCalled();
+      expect(TransferModel.completeTransfer).not.toHaveBeenCalled();
     });
 
     it('filters transfer listings by the local manager store', async () => {
@@ -388,6 +387,94 @@ describe('Route authorization and store scoping', () => {
 
       expect(res.statusCode).toBe(200);
       expect(TransferModel.findAll).toHaveBeenCalledWith({ to_store_id: 'store-A' });
+    });
+
+    it.each(['attendant', 'local_manager'])(
+      'forbids a %s from requesting a transfer of a product from another store',
+      async (role) => {
+        mockUser = { id: `${role}-1`, role, storeId: 'store-A' };
+        ProductModel.findById.mockResolvedValue({
+          id: 'product-B',
+          name: 'Vestido de outra loja',
+          store_id: 'store-B',
+          status: 'available',
+        });
+
+        const res = await request(app)
+          .post('/api/transfers/request')
+          .send({ product_id: 'product-B', to_store_id: 'store-A' });
+
+        expect(res.statusCode).toBe(403);
+        expect(TransferModel.requestTransfer).not.toHaveBeenCalled();
+      },
+    );
+
+    it('allows an attendant to request a transfer of a product from their own store', async () => {
+      mockUser = { id: 'attendant-1', role: 'attendant', storeId: 'store-A' };
+      ProductModel.findById.mockResolvedValue({
+        id: 'product-A',
+        name: 'Vestido da loja',
+        store_id: 'store-A',
+        status: 'available',
+      });
+      TransferModel.requestTransfer.mockResolvedValue({ id: 'transfer-1', status: 'active' });
+
+      const res = await request(app)
+        .post('/api/transfers/request')
+        .send({ product_id: 'product-A', to_store_id: 'store-B' });
+
+      expect(res.statusCode).toBe(201);
+      expect(TransferModel.requestTransfer).toHaveBeenCalledWith(
+        expect.objectContaining({ from_store_id: 'store-A', to_store_id: 'store-B' }),
+        ['available'],
+      );
+    });
+
+    it('scopes the customer listing to the attendant store', async () => {
+      mockUser = { id: 'attendant-1', role: 'attendant', storeId: 'store-A' };
+      CustomerModel.findAll.mockResolvedValue([]);
+
+      const res = await request(app).get('/api/customers?store_id=store-B');
+
+      expect(res.statusCode).toBe(200);
+      expect(CustomerModel.findAll).toHaveBeenCalledWith(
+        expect.objectContaining({ store_id: 'store-A' }),
+      );
+    });
+
+    it.each([
+      ['get', '/api/customers/customer-B'],
+      ['put', '/api/customers/customer-B'],
+      ['delete', '/api/customers/customer-B'],
+      ['delete', '/api/customers/customer-B/hard'],
+    ])('forbids a local manager from %s %s on another store', async (method, path) => {
+      mockUser = { id: 'manager-1', role: 'local_manager', storeId: 'store-A' };
+      CustomerModel.findById.mockResolvedValue({
+        id: 'customer-B',
+        name: 'Cliente de outra loja',
+        store_id: 'store-B',
+      });
+
+      const res = await request(app)[method](path).send({ name: 'Tentativa cross-store' });
+
+      expect(res.statusCode).toBe(403);
+      expect(CustomerModel.update).not.toHaveBeenCalled();
+      expect(CustomerModel.softDelete).not.toHaveBeenCalled();
+      expect(CustomerModel.hardDelete).not.toHaveBeenCalled();
+    });
+
+    it('allows a local manager to manage a customer from their own store', async () => {
+      mockUser = { id: 'manager-1', role: 'local_manager', storeId: 'store-A' };
+      CustomerModel.findById.mockResolvedValue({
+        id: 'customer-A',
+        name: 'Cliente da loja',
+        store_id: 'store-A',
+      });
+
+      const res = await request(app).get('/api/customers/customer-A');
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.data.id).toBe('customer-A');
     });
   });
 });

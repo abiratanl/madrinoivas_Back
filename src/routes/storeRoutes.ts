@@ -11,7 +11,12 @@ const router = Router();
 
 // --- Rota pública para atendentes: lojas para transferência ---
 // Permite que atendentes vejam para quais lojas podem transferir (todas exceto a própria)
-router.get('/for-transfer', protect, storeController.getStoresForTransfer);
+router.get(
+  '/for-transfer',
+  protect,
+  restrictTo('admin', 'owner', 'local_manager', 'attendant'),
+  storeController.getStoresForTransfer,
+);
 
 // --- Busca de uma loja específica (admin/owner e usuários da própria loja) ---
 router.get(

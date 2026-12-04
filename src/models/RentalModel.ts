@@ -1,6 +1,10 @@
-import type { Prisma, RentalDeliveryType, RentalStatus } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import type { RentalDeliveryType, RentalStatus } from '@prisma/client';
 
 import prisma from '../config/prisma';
+
+// Guardrails for values coming from the request body
+const MAX_INSTALLMENTS = 36;
 
 type DateInput = Date | string;
 
@@ -178,6 +182,19 @@ class RentalModel {
       items.forEach((item) => (totalAmount += parseFloat(String(item.unit_price)) * (item.quantity || 1)));
 
       const finalAmount = totalAmount - (discount || 0) + (penalty_fee || 0);
+      if (!Number.isFinite(finalAmount) || finalAmount < 0) {
+        throw new Error('O desconto não pode ser maior que o valor total dos itens');
+      }
+
+      // Lock the product rows (in a stable order to avoid deadlocks) before the
+      // availability/overlap checks, so two concurrent rentals of the same
+      // product cannot both pass the check-then-act sequence.
+      if (status !== 'budget') {
+        const productIds = [...new Set(items.map((item) => item.product_id))].sort();
+        if (productIds.length > 0) {
+          await tx.$queryRaw`SELECT id FROM products WHERE id IN (${Prisma.join(productIds)}) ORDER BY id FOR UPDATE`;
+        }
+      }
 
       // 2. Insert rental
       const rental = await tx.rental.create({
@@ -261,7 +278,11 @@ class RentalModel {
       // 4. Generate installments (receivables)
       if (installments_config && status !== 'budget') {
         const count = installments_config.count || 1;
-        if (count <= 0) throw new Error('Número de parcelas deve ser maior que zero');
+        // Defense in depth: the controller validates this too, but an unbounded
+        // count here would create thousands of rows inside the transaction.
+        if (!Number.isInteger(count) || count <= 0 || count > MAX_INSTALLMENTS) {
+          throw new Error(`Número de parcelas deve ser um inteiro entre 1 e ${MAX_INSTALLMENTS}`);
+        }
         const installmentValue = finalAmount / count;
         const firstDate = new Date(installments_config.first_due_date || new Date());
 
@@ -392,6 +413,15 @@ class RentalModel {
 
       // 2. If new items were sent, replace the old ones
       if (items && items.length > 0) {
+        // Lock the involved product rows (stable order avoids deadlocks) before
+        // the overlap checks so concurrent rentals of the same product serialize.
+        if (newStatus !== 'budget') {
+          const productIds = [...new Set(items.map((item) => item.product_id))].sort();
+          if (productIds.length > 0) {
+            await tx.$queryRaw`SELECT id FROM products WHERE id IN (${Prisma.join(productIds)}) ORDER BY id FOR UPDATE`;
+          }
+        }
+
         // 2a. Release old products (back to 'available')
         const oldItems = await tx.rentalItem.findMany({
           where: { rental_id: id },
@@ -501,6 +531,9 @@ class RentalModel {
       `;
       const totalAmount = Number((sumResult[0] as TotalRow).total);
       const finalAmount = totalAmount - (discount || 0) + (penalty_fee || 0);
+      if (!Number.isFinite(finalAmount) || finalAmount < 0) {
+        throw new Error('O desconto não pode ser maior que o valor total dos itens');
+      }
 
       // 4. Update rental
       const rentalUpdate: Prisma.RentalUpdateInput = {
@@ -578,6 +611,11 @@ class RentalModel {
    */
   static async extendRental(id: string, newEndDate: DateInput, extraAmount = 0): Promise<boolean> {
     return prisma.$transaction(async (tx) => {
+      // Defense in depth: a negative or non-numeric extra amount would silently
+      // reduce the rental total and the pending installments.
+      if (!Number.isFinite(Number(extraAmount)) || Number(extraAmount) < 0) {
+        throw new Error('O valor adicional da prorrogação não pode ser negativo');
+      }
       // 1. Lock the rental and validate state (cannot extend returned/cancelled/budget/reserved)
       const rentalRows = await tx.$queryRaw<RentalLockRow[]>`
         SELECT id, status, start_date, end_date_scheduled, total_amount
@@ -634,6 +672,11 @@ class RentalModel {
     makeAvailable = false,
   ): Promise<{ penaltyFee: number }> {
     return prisma.$transaction(async (tx) => {
+      // Defense in depth: a negative penalty would reduce the rental total.
+      if (!Number.isFinite(Number(penaltyFee)) || Number(penaltyFee) < 0) {
+        throw new Error('A multa não pode ser um valor negativo');
+      }
+
       // 1. Lock the rental and validate state (protects against double-return)
       const rentalRows = await tx.$queryRaw<RentalLockRow[]>`
         SELECT id, status, start_date, end_date_scheduled, total_amount, discount, penalty_fee

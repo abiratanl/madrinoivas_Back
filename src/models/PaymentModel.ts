@@ -26,9 +26,48 @@ interface PaymentUpdateInput {
 
 interface PaymentRow {
   id: string;
+  rental_id: string;
   amount: MoneyLike;
   installment_id?: string | null;
   [key: string]: unknown;
+}
+
+interface RentalBalanceRow {
+  id: string;
+  total_amount: MoneyLike;
+}
+
+/**
+ * Locks the rental row and recomputes the remaining balance inside the
+ * transaction. Prevents the TOCTOU race where two concurrent payments both
+ * pass the controller-side pre-check and overpay the rental.
+ * Throws Error('RENTAL_NOT_FOUND') or Error('BALANCE_EXCEEDED:<remaining>').
+ */
+async function assertBalanceCovers(
+  tx: TxClient,
+  rentalId: string,
+  amount: number,
+  excludePaymentId?: string,
+): Promise<void> {
+  const rentalRows = await tx.$queryRaw<RentalBalanceRow[]>`
+    SELECT id, total_amount FROM rentals WHERE id = ${rentalId} FOR UPDATE
+  `;
+  const rental = rentalRows[0];
+  if (!rental) throw new Error('RENTAL_NOT_FOUND');
+
+  const paidResult = await tx.payment.aggregate({
+    _sum: { amount: true },
+    where: {
+      rental_id: rentalId,
+      status: { not: 'cancelled' },
+      ...(excludePaymentId ? { id: { not: excludePaymentId } } : {}),
+    },
+  });
+
+  const remaining = Number(rental.total_amount) - Number(paidResult._sum.amount || 0);
+  if (amount > remaining + 0.01) {
+    throw new Error(`BALANCE_EXCEEDED:${remaining.toFixed(2)}`);
+  }
 }
 
 class PaymentModel {
@@ -39,7 +78,10 @@ class PaymentModel {
     return prisma.$transaction(async (tx) => {
       const { rental_id, installment_id, user_id, amount, payment_method, type, notes } = data;
 
-      // 1. Insert the Payment (receipt)
+      // 1. Enforce the remaining-balance rule with the rental row locked
+      await assertBalanceCovers(tx, rental_id, Number(amount));
+
+      // 2. Insert the Payment (receipt)
       const payment = await tx.payment.create({
         data: {
           rental_id,
@@ -174,6 +216,10 @@ class PaymentModel {
       const newAmount = data.amount !== undefined ? data.amount : Number(oldPayment.amount);
       const newInstallmentId =
         data.installment_id !== undefined ? data.installment_id : oldPayment.installment_id;
+
+      // 0. Enforce the remaining-balance rule with the rental row locked,
+      // excluding the payment being edited from the total already paid
+      await assertBalanceCovers(tx, oldPayment.rental_id, Number(newAmount), id);
 
       // 1. Revert the effect on the old installment (row lock)
       if (oldPayment.installment_id) {

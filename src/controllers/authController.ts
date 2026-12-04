@@ -5,65 +5,28 @@ import type { Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 
 import prisma from '../config/prisma';
+import { PASSWORD_CHANGE_SCOPE } from '../middlewares/authMiddleware';
 import User from '../models/UserModel'; // Import User Model for 'create' logic
 import * as emailService from '../services/emailService';
 
 /**
  * Helper function to generate JWT Token
  * UPDATED: Now includes 'storeId' in the payload so the frontend knows the context.
+ * The optional 'scope' claim restricts the token to a specific flow
+ * (e.g. 'password_change' for first-login forced password change).
  */
-const signToken = (id: string, email: string, role: string, storeId: string | null | undefined) => {
+const signToken = (
+  id: string,
+  email: string,
+  role: string,
+  storeId: string | null | undefined,
+  scope?: string,
+) => {
   return jwt.sign(
-    { id, email, role, storeId }, // Payload
+    { id, email, role, storeId, ...(scope ? { scope } : {}) }, // Payload
     process.env.JWT_SECRET as string,
     { expiresIn: process.env.JWT_EXPIRES_IN || '1h' } as jwt.SignOptions,
   );
-};
-
-/**
- * @desc    Register a new user (Admin, Owner, Attendant, or Client)
- * @route   POST /api/auth/register
- * @access  Public (or Protected if creating admins)
- */
-export const register = async (req: Request, res: Response) => {
-  try {
-    const { name, email, password, store_id, role } = req.body;
-
-    // 1. Validation or Security checks can go here
-    // e.g., if (role === 'admin' && !req.user.isAdmin) return error...
-
-    // 2. Create User using the Model (which handles hashing and UUIDs)
-    const newUser = await User.create({
-      name,
-      email,
-      password,
-      store_id: store_id || null, // Ensure null if empty
-      role: role || 'customer',
-    });
-
-    // 3. Generate Token (Optional: auto-login after register)
-    const token = signToken(newUser.id, newUser.email, newUser.role, newUser.store_id);
-
-    res.status(201).json({
-      status: 'success',
-      message: 'User created successfully',
-      token,
-      data: {
-        user: newUser,
-      },
-    });
-  } catch (error) {
-    // Handle Duplicate Email (Prisma unique constraint violation)
-    if ((error as { code?: string }).code === 'P2002') {
-      return res.status(400).json({ status: 'error', message: 'Email already in use.' });
-    }
-    // Handle Invalid Store ID (Prisma foreign key violation)
-    if ((error as { code?: string }).code === 'P2003') {
-      return res.status(400).json({ status: 'error', message: 'Invalid Store ID provided.' });
-    }
-    console.error('Register Error:', error);
-    res.status(500).json({ status: 'error', message: 'Internal Server Error' });
-  }
 };
 
 /**
@@ -123,10 +86,18 @@ export const login = async (req: Request, res: Response) => {
 
     // =================================================================
     //                🛑 TOLL: REQUIRING PASSWORD CHANGE
+    // The temp token carries a restricted scope: it is only accepted on the
+    // change-password route and rejected everywhere else.
     // =================================================================
     if (user.must_change_password) {
       // Pass store_id to temp token as well
-      const tempToken = signToken(user.id, user.email, user.role, user.store_id);
+      const tempToken = signToken(
+        user.id,
+        user.email,
+        user.role,
+        user.store_id,
+        PASSWORD_CHANGE_SCOPE,
+      );
 
       return res.status(403).json({
         status: 'fail',
@@ -199,20 +170,20 @@ export const forgotPassword = async (req: Request, res: Response) => {
     });
 
     // 5. Email Sending
-    const resetURL = `${req.protocol}://${req.get('host')}/api/auth/reset-password/${resetToken}`;
+    // The base URL comes from a trusted env var — never from the request's
+    // Host header, which an attacker could spoof to steal the reset token.
+    const baseUrl = (process.env.API_URL || '').replace(/\/+$/, '');
+    const resetURL = `${baseUrl}/api/auth/reset-password/${resetToken}`;
     const message = `
     Olá, ${user.name}.
 
     Recebemos uma solicitação para redefinir sua senha de acesso.
-    
+
     Se você estiver usando o sistema via Navegador/App, clique no link abaixo:
     ${resetURL}
 
-    Se você precisa inserir o código manualmente (caso de teste), seu token é:
-    ${resetToken}
-
     (Este link é válido por apenas 10 minutos).
-    
+
     Se você não solicitou essa alteração, por favor ignore este e-mail.
   `;
 

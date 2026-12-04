@@ -16,6 +16,7 @@ jest.mock('../src/middlewares/authMiddleware', () => ({
     next();
   },
   // Se você tiver roles no futuro, isso libera o acesso
+  protectAllowingPasswordChange: (req, res, next) => next(),
   restrictTo:
     (..._roles) =>
     (req, res, next) =>

@@ -3,6 +3,7 @@ const jwt = require('jsonwebtoken');
 
 jest.mock('../src/config/prisma', () => ({
   $queryRaw: jest.fn(),
+  user: { findUnique: jest.fn() },
 }));
 
 const prisma = require('../src/config/prisma');
@@ -10,8 +11,21 @@ const app = require('../src/app');
 
 const JWT_SECRET = 'dashboard-test-secret';
 
-const tokenFor = (role, storeId = null) =>
-  jwt.sign({ id: 'user-1', email: 'user@test.com', role, storeId }, JWT_SECRET);
+// Registry of users the mocked auth middleware can "revalidate" in the DB
+const dbUsers = new Map();
+
+const tokenFor = (role, storeId = null) => {
+  const id = `user-${role}-${storeId || 'global'}`;
+  dbUsers.set(id, {
+    id,
+    email: 'user@test.com',
+    role,
+    store_id: storeId,
+    is_active: true,
+    deleted_at: null,
+  });
+  return jwt.sign({ id, email: 'user@test.com', role, storeId }, JWT_SECRET);
+};
 
 const currentMonth = new Date().toISOString().slice(0, 7);
 
@@ -384,6 +398,9 @@ describe('Dashboard API', () => {
   beforeEach(() => {
     prisma.$queryRaw.mockImplementation((strings, ...values) =>
       Promise.resolve(buildQueryResult(sqlText(strings, values), values)),
+    );
+    prisma.user.findUnique.mockImplementation(({ where }) =>
+      Promise.resolve(dbUsers.get(where.id) ?? null),
     );
   });
 

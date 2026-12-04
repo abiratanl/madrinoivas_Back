@@ -149,14 +149,16 @@ class ContractModel {
 
   /**
    * Marks a draft as signed and stores the final PDF location plus the
-   * signature audit metadata.
+   * signature audit metadata. The conditional WHERE makes signing idempotent:
+   * a concurrent second signature attempt matches no row and throws
+   * CONTRACT_ALREADY_SIGNED instead of overwriting the signed PDF.
    */
   static async markSigned(
     id: string,
     { lesseeSignature, signedAt, signerIp, deviceUserAgent, signedPdfPath }: ContractSignInput,
   ): Promise<Contract | null> {
-    await prisma.contract.updateMany({
-      where: { id },
+    const result = await prisma.contract.updateMany({
+      where: { id, status: { notIn: ['signed', 'cancelled'] }, signed_pdf_path: null },
       data: {
         status: 'signed',
         lessee_signature: lesseeSignature,
@@ -166,6 +168,9 @@ class ContractModel {
         signed_pdf_path: signedPdfPath,
       },
     });
+    if (result.count === 0) {
+      throw new Error('CONTRACT_ALREADY_SIGNED');
+    }
     return ContractModel.findById(id);
   }
 

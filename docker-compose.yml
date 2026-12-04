@@ -5,7 +5,9 @@ services:
     restart: always
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      # Sem fallback: o compose falha se a senha não for definida explicitamente,
+      # evitando subida acidental com credencial padrão em produção.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD deve ser definido (veja .env.example)}
       POSTGRES_DB: ${POSTGRES_DB:-madri_db}
     ports:
       # Em produção: não expor (remover esta linha)
@@ -26,7 +28,7 @@ services:
       - '${API_BIND_HOST:-127.0.0.1}:${PORT:-3000}:${PORT:-3000}'
     environment:
       # Points Prisma at the compose database, overriding the .env value
-      - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-madri_db}
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD deve ser definido (veja .env.example)}@db:5432/${POSTGRES_DB:-madri_db}
     env_file:
       - .env
     volumes:

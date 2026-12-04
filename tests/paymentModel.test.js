@@ -16,12 +16,26 @@ jest.mock('../src/config/prisma', () => ({
 const prisma = require('../src/config/prisma');
 const PaymentModel = require('../src/models/PaymentModel');
 
+// Default answers for the in-transaction balance check: a rental of R$ 1000
+// with nothing paid yet. Individual tests override the queries they exercise.
+const mockRentalLock =
+  (totalAmount = '1000.00') =>
+  (strings, ...values) => {
+    const sql = strings.join(' ');
+    if (sql.includes('FROM rentals')) {
+      return Promise.resolve([{ id: values[0] || 'rental-1', total_amount: totalAmount }]);
+    }
+    return Promise.resolve([]);
+  };
+
 describe('PaymentModel', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     // The interactive transaction callback receives a tx client with the same
     // API surface as the mocked PrismaClient.
     prisma.$transaction.mockImplementation((callback) => callback(prisma));
+    prisma.payment.aggregate.mockResolvedValue({ _sum: { amount: 0 } });
+    prisma.$queryRaw.mockImplementation(mockRentalLock());
   });
 
   it('creates a payment without installment', async () => {
@@ -48,15 +62,20 @@ describe('PaymentModel', () => {
 
   it('marks an installment as partially paid when the payment does not cover it', async () => {
     prisma.payment.create.mockResolvedValue({ id: 'pay-1' });
-    prisma.$queryRaw.mockResolvedValue([
-      {
-        id: 'inst-1',
-        amount_paid: '40.00',
-        value: '100.00',
-        status: 'pending',
-        paid_at: null,
-      },
-    ]);
+    const installmentRow = {
+      id: 'inst-1',
+      amount_paid: '40.00',
+      value: '100.00',
+      status: 'pending',
+      paid_at: null,
+    };
+    prisma.$queryRaw.mockImplementation((strings, ...values) => {
+      const sql = strings.join(' ');
+      if (sql.includes('FROM rentals')) {
+        return Promise.resolve([{ id: values[0], total_amount: '1000.00' }]);
+      }
+      return Promise.resolve([installmentRow]);
+    });
 
     await PaymentModel.create({
       rental_id: 'rental-1',
@@ -75,15 +94,20 @@ describe('PaymentModel', () => {
 
   it('marks an installment as paid and stamps paid_at when fully covered', async () => {
     prisma.payment.create.mockResolvedValue({ id: 'pay-1' });
-    prisma.$queryRaw.mockResolvedValue([
-      {
-        id: 'inst-1',
-        amount_paid: '40.00',
-        value: '100.00',
-        status: 'pending',
-        paid_at: null,
-      },
-    ]);
+    const installmentRow = {
+      id: 'inst-1',
+      amount_paid: '40.00',
+      value: '100.00',
+      status: 'pending',
+      paid_at: null,
+    };
+    prisma.$queryRaw.mockImplementation((strings, ...values) => {
+      const sql = strings.join(' ');
+      if (sql.includes('FROM rentals')) {
+        return Promise.resolve([{ id: values[0], total_amount: '1000.00' }]);
+      }
+      return Promise.resolve([installmentRow]);
+    });
 
     await PaymentModel.create({
       rental_id: 'rental-1',
@@ -118,6 +142,10 @@ describe('PaymentModel', () => {
 
   it('reverts the old installment and applies the new one when editing a payment', async () => {
     prisma.$queryRaw.mockImplementation((strings, ...values) => {
+      const sql = strings.join(' ');
+      if (sql.includes('FROM rentals')) {
+        return Promise.resolve([{ id: 'rental-1', total_amount: '1000.00' }]);
+      }
       const installmentId = values[0];
       if (installmentId === 'inst-old') {
         return Promise.resolve([
@@ -141,7 +169,12 @@ describe('PaymentModel', () => {
       ]);
     });
 
-    const oldPayment = { id: 'pay-1', installment_id: 'inst-old', amount: '50.00' };
+    const oldPayment = {
+      id: 'pay-1',
+      rental_id: 'rental-1',
+      installment_id: 'inst-old',
+      amount: '50.00',
+    };
     await PaymentModel.update('pay-1', { amount: 80, installment_id: 'inst-new' }, oldPayment);
 
     expect(prisma.installment.update).toHaveBeenCalledTimes(2);
@@ -208,6 +241,39 @@ describe('PaymentModel', () => {
     prisma.$queryRaw.mockResolvedValue([]);
 
     await expect(PaymentModel.cancel('missing', 'user-1', 'teste')).resolves.toBeNull();
+  });
+
+  it('rejects a payment that exceeds the locked remaining balance', async () => {
+    // R$ 1000 rental with R$ 950 already paid: a R$ 100 payment must not pass
+    prisma.payment.aggregate.mockResolvedValue({ _sum: { amount: '950.00' } });
+
+    await expect(
+      PaymentModel.create({
+        rental_id: 'rental-1',
+        user_id: 'user-1',
+        amount: 100,
+        payment_method: 'pix',
+      }),
+    ).rejects.toThrow('BALANCE_EXCEEDED:50.00');
+
+    expect(prisma.payment.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects the edit when the new amount exceeds the locked remaining balance', async () => {
+    // R$ 1000 rental, R$ 950 paid by other payments: raising to R$ 100 must fail
+    prisma.payment.aggregate.mockResolvedValue({ _sum: { amount: '950.00' } });
+    const oldPayment = {
+      id: 'pay-1',
+      rental_id: 'rental-1',
+      installment_id: null,
+      amount: '50.00',
+    };
+
+    await expect(PaymentModel.update('pay-1', { amount: 100 }, oldPayment)).rejects.toThrow(
+      'BALANCE_EXCEEDED:50.00',
+    );
+
+    expect(prisma.payment.updateMany).not.toHaveBeenCalled();
   });
 
   it('sums confirmed payments for a rental', async () => {

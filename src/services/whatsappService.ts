@@ -3,6 +3,9 @@ import fs from 'fs';
 import axios from 'axios';
 import FormData from 'form-data';
 
+import logger from '../utils/logger';
+import { maskPhone } from '../utils/mask';
+
 interface SendDocumentParams {
   /** Recipient phone (any format; digits are kept and the Brazilian country code '55' is prefixed when missing) */
   to: string;
@@ -55,7 +58,7 @@ export const sendDocument = async ({
   // Normalize phone: digits only, prefix '55' (Brazil) when missing
   let phone = String(to || '').replace(/\D/g, '');
   if (!phone) {
-    console.error('WhatsApp send skipped: empty recipient phone number.');
+    logger.error('WhatsApp send skipped: empty recipient phone number.');
     return false;
   }
   if (!phone.startsWith('55')) {
@@ -65,14 +68,15 @@ export const sendDocument = async ({
   // Test redirect: outside production, force delivery to the test number
   if (process.env.NODE_ENV !== 'production' && process.env.WHATSAPP_TEST_NUMBER) {
     const testNumber = String(process.env.WHATSAPP_TEST_NUMBER).replace(/\D/g, '');
-    console.log(`WhatsApp test redirect: ${phone} -> ${testNumber}`);
+    logger.info('WhatsApp test redirect: %s -> %s', maskPhone(phone), maskPhone(testNumber));
     phone = testNumber;
   }
 
   if (process.env.WHATSAPP_ENABLED !== 'true') {
-    console.error(
-      `WhatsApp disabled (WHATSAPP_ENABLED != 'true'). Receipt NOT sent to ${phone}. ` +
+    logger.warn(
+      "WhatsApp disabled (WHATSAPP_ENABLED != 'true'). Document NOT sent to %s. " +
         'Set WHATSAPP_ENABLED=true and configure WHATSAPP_API_URL/WHATSAPP_API_TOKEN to enable delivery.',
+      maskPhone(phone),
     );
     return false;
   }
@@ -84,10 +88,10 @@ export const sendDocument = async ({
       await sendViaMultipartGateway({ phone, filePath, fileName, caption });
     }
 
-    console.log('WhatsApp document sent to %s', phone);
+    logger.info('WhatsApp document sent to %s', maskPhone(phone));
     return true;
   } catch (error) {
-    console.error('Error sending WhatsApp document:', error instanceof Error ? error.message : error);
+    logger.error('Error sending WhatsApp document:', error instanceof Error ? error.message : error);
     return false;
   }
 };
@@ -115,6 +119,8 @@ async function sendViaEvolutionApi({ phone, filePath, fileName, caption }: Gatew
         'Content-Type': 'application/json',
         apikey: process.env.WHATSAPP_API_TOKEN,
       },
+      // A hanging gateway must not hold the receipt/contract flow forever
+      timeout: 20000,
     },
   );
 }
@@ -140,5 +146,6 @@ async function sendViaMultipartGateway({
     },
     maxContentLength: Infinity,
     maxBodyLength: Infinity,
+    timeout: 20000,
   });
 }

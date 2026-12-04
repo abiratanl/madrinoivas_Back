@@ -44,8 +44,9 @@ describe('storeScopeMiddleware', () => {
     expect(canAccessStore({ role: 'attendant' }, 'store-A')).toBe(false);
   });
 
-  it('keeps legacy records without store id accessible to attendants', () => {
-    expect(canAccessStore({ role: 'attendant', storeId: 'store-A' }, null)).toBe(true);
+  it('denies records without store id to all scoped users', () => {
+    expect(canAccessStore({ role: 'attendant', storeId: 'store-A' }, null)).toBe(false);
+    expect(canAccessStore({ role: 'attendant', storeId: 'store-A' }, 'store-A')).toBe(true);
     expect(canAccessStore({ role: 'attendant', storeId: 'store-A' }, 'store-B')).toBe(false);
   });
 

@@ -16,6 +16,8 @@ export interface AuthUser {
   storeId?: string | null;
   /** Legacy snake_case store reference kept for backward compatibility. */
   store_id?: string | null;
+  /** Optional token scope (e.g. 'password_change' for restricted tokens). */
+  scope?: string;
   iat?: number;
   exp?: number;
 }

@@ -15,6 +15,7 @@ jest.mock('../src/middlewares/authMiddleware', () => ({
     req.user = { id: 'user-1', role: mockRole, storeId: 'store-A' };
     next();
   },
+  protectAllowingPasswordChange: (req, res, next) => next(),
   restrictTo:
     (..._roles) =>
     (req, res, next) =>

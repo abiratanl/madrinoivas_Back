@@ -85,10 +85,19 @@ class UserController {
 
   /**
    * Get a single active user by UUID.
+   * Only admins may read other users' profiles; any user may read their own.
    */
   static async getUserById(req: Request, res: Response) {
     try {
       const { id } = req.params;
+      const requester = req.user!;
+
+      if (requester.role !== 'admin' && requester.id !== (id as string)) {
+        return res
+          .status(403)
+          .json({ status: 'error', message: 'Acesso negado ao perfil de outro usuário.' });
+      }
+
       const user = await UserModel.findById(id as string);
 
       if (!user) {

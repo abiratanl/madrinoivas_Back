@@ -1,5 +1,5 @@
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import type { NextFunction, Request, Response } from 'express';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import multer from 'multer';
 import sharp from 'sharp';
 import { v4 as uuidv4 } from 'uuid';
@@ -16,11 +16,21 @@ const r2Client = new S3Client({
   },
 });
 
-// Multer stores the files in memory (RAM) temporarily
+// Multer stores the files in memory (RAM) temporarily.
+// The mimetype filter is a first barrier only — sharp below is the real
+// validator, since any non-image buffer fails to decode and is never stored.
+const ALLOWED_MIME_TYPES = ['image/jpeg', 'image/png', 'image/jpg', 'image/webp'];
 const storage = multer.memoryStorage();
 const upload = multer({
   storage,
   limits: { fileSize: 10 * 1024 * 1024 }, // Limit: 10MB
+  fileFilter: (_req, file, cb) => {
+    if (ALLOWED_MIME_TYPES.includes(file.mimetype)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Invalid file type. Only JPEG, PNG, and WebP images are allowed.'));
+    }
+  },
 });
 
 // Helper to send a buffer to R2 and return its public URL
@@ -92,10 +102,29 @@ export const optimizeAndUploadImages = async (
     res.status(500).json({
       status: 'error',
       message: 'Falha ao processar imagens no servidor.',
-      debug: error instanceof Error ? error.message : 'Unknown error',
     });
   }
 };
 
+// Wraps the multer middleware so upload errors (size limit, invalid type)
+// return a client-facing 4xx instead of falling into the global 500 handler.
+const handleUploadErrors =
+  (middleware: RequestHandler): RequestHandler =>
+  (req, res, next) => {
+    middleware(req, res, (error?: unknown) => {
+      if (!error) {
+        next();
+        return;
+      }
+      const isFileSizeError = (error as { code?: string }).code === 'LIMIT_FILE_SIZE';
+      res.status(400).json({
+        status: 'error',
+        message: isFileSizeError
+          ? 'Cada imagem deve ter no máximo 10MB.'
+          : 'Envie apenas arquivos de imagem válidos (JPEG, PNG ou WebP).',
+      });
+    });
+  };
+
 // 'photos' must match the field name sent by the frontend
-export const uploadArray = upload.array('photos', 10);
+export const uploadArray = handleUploadErrors(upload.array('photos', 10));

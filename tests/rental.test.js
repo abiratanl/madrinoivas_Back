@@ -16,6 +16,7 @@ jest.mock('../src/middlewares/authMiddleware', () => ({
     req.user = { id: 'user-vendedor', role: 'attendant', storeId: 'store-A' };
     next();
   },
+  protectAllowingPasswordChange: (req, res, next) => next(),
   restrictTo:
     (..._roles) =>
     (req, res, next) =>
@@ -46,6 +47,7 @@ describe('Rental Management API (Core Business)', () => {
     ProductModel.findById.mockResolvedValue({
       id: 'prod-1',
       name: 'Vestido Azul',
+      store_id: 'store-A', // Produto pertence à loja do atendente
       status: 'available', // Importante: está disponível
       rental_price: 200.0,
     });
@@ -86,6 +88,7 @@ describe('Rental Management API (Core Business)', () => {
     ProductModel.findById.mockResolvedValue({
       id: 'prod-ocupado',
       name: 'Terno Ocupado',
+      store_id: 'store-A',
       status: 'rented', // <--- O PULO DO GATO
       rental_price: 300.0,
     });
@@ -160,6 +163,7 @@ describe('Rental Management API (Core Business)', () => {
     ProductModel.findById.mockResolvedValue({
       id: 'prod-1',
       name: 'Vestido Azul',
+      store_id: 'store-A',
       status: 'available',
       rental_price: 200.0,
     });

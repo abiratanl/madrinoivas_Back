@@ -7,6 +7,27 @@ import Rental from '../models/RentalModel'; // Used to validate that the rental 
 const PAYMENT_TYPES = ['entry', 'installment', 'spontaneous', 'pickup_balance'];
 const PAYMENT_METHODS = ['cash', 'credit_card', 'debit_card', 'pix', 'bank_transfer'];
 
+/**
+ * Maps model-level invariant errors (thrown inside the payment transactions)
+ * to HTTP responses. Returns true when the error was handled.
+ */
+function handlePaymentInvariantError(error: unknown, res: Response): boolean {
+  const message = (error as Error).message || '';
+  if (message.startsWith('BALANCE_EXCEEDED:')) {
+    const remaining = message.split(':')[1];
+    res.status(400).json({
+      status: 'error',
+      message: `O valor informado excede o saldo devedor do aluguel (R$ ${remaining}).`,
+    });
+    return true;
+  }
+  if (message === 'RENTAL_NOT_FOUND') {
+    res.status(404).json({ status: 'error', message: 'Aluguel não encontrado.' });
+    return true;
+  }
+  return false;
+}
+
 export const createPayment = async (req: Request, res: Response) => {
   try {
     const { rental_id, installment_id, amount, payment_method, type, notes } = req.body;
@@ -73,6 +94,7 @@ export const createPayment = async (req: Request, res: Response) => {
 
     res.status(201).json({ status: 'success', data: payment });
   } catch (error) {
+    if (handlePaymentInvariantError(error, res)) return;
     console.error('Error processing payment:', error);
     res.status(500).json({ status: 'error', message: 'Erro ao processar pagamento.' });
   }
@@ -183,6 +205,7 @@ export const updatePayment = async (req: Request, res: Response) => {
 
     res.status(200).json({ status: 'success', data: updated });
   } catch (error) {
+    if (handlePaymentInvariantError(error, res)) return;
     console.error('Error updating payment:', error);
     res.status(500).json({ status: 'error', message: 'Erro ao atualizar pagamento.' });
   }

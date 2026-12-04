@@ -19,6 +19,7 @@ jest.mock('../src/middlewares/authMiddleware', () => ({
     req.user = { id: 'user-caixa', role: mockCurrentRole, storeId: 'store-A' };
     next();
   },
+  protectAllowingPasswordChange: (req, res, next) => next(),
   restrictTo:
     (...roles) =>
     (req, res, next) => {
@@ -44,7 +45,11 @@ describe('Rental Contracts API', () => {
   // --- GENERATE CONTRACT (POST /api/rentals/:id/contract) ---
 
   it('POST /api/rentals/:id/contract › Should generate a contract successfully', async () => {
-    RentalModel.findById.mockResolvedValue({ id: 'rental-1', status: 'reserved' });
+    RentalModel.findById.mockResolvedValue({
+      id: 'rental-1',
+      status: 'reserved',
+      store_id: 'store-A',
+    });
     contractService.issueContract.mockResolvedValue({ contractId: 'contract-1' });
 
     const res = await request(app)
@@ -72,7 +77,11 @@ describe('Rental Contracts API', () => {
   });
 
   it('POST /api/rentals/:id/contract › Should FAIL with an invalid signature', async () => {
-    RentalModel.findById.mockResolvedValue({ id: 'rental-1', status: 'reserved' });
+    RentalModel.findById.mockResolvedValue({
+      id: 'rental-1',
+      status: 'reserved',
+      store_id: 'store-A',
+    });
     contractService.issueContract.mockRejectedValue(new Error('INVALID_SIGNATURE'));
 
     const res = await request(app)
@@ -96,7 +105,11 @@ describe('Rental Contracts API', () => {
   });
 
   it('POST /api/rentals/:id/contract › Should FAIL for a cancelled rental', async () => {
-    RentalModel.findById.mockResolvedValue({ id: 'rental-1', status: 'cancelled' });
+    RentalModel.findById.mockResolvedValue({
+      id: 'rental-1',
+      status: 'cancelled',
+      store_id: 'store-A',
+    });
 
     const res = await request(app)
       .post('/api/rentals/rental-1/contract')
@@ -108,7 +121,11 @@ describe('Rental Contracts API', () => {
   });
 
   it('POST /api/rentals/:id/contract › Should return 500 when the service fails', async () => {
-    RentalModel.findById.mockResolvedValue({ id: 'rental-1', status: 'reserved' });
+    RentalModel.findById.mockResolvedValue({
+      id: 'rental-1',
+      status: 'reserved',
+      store_id: 'store-A',
+    });
     contractService.issueContract.mockRejectedValue(new Error('PDF exploded'));
 
     const res = await request(app)
@@ -247,7 +264,11 @@ describe('Rental Contracts API', () => {
   // --- SEND CONTRACT PREVIEW WHATSAPP (POST /api/rentals/:id/contract/send-whatsapp) ---
 
   it('POST /api/rentals/:id/contract/send-whatsapp › Should send the contract preview via WhatsApp', async () => {
-    RentalModel.findById.mockResolvedValue({ id: 'rental-1', status: 'reserved' });
+    RentalModel.findById.mockResolvedValue({
+      id: 'rental-1',
+      status: 'reserved',
+      store_id: 'store-A',
+    });
     contractService.sendContractPreviewWhatsApp.mockResolvedValue({ deliveryStatus: 'sent' });
 
     const res = await request(app)
@@ -282,7 +303,11 @@ describe('Rental Contracts API', () => {
   });
 
   it('POST /api/rentals/:id/contract/send-whatsapp › Should report failed delivery', async () => {
-    RentalModel.findById.mockResolvedValue({ id: 'rental-1', status: 'reserved' });
+    RentalModel.findById.mockResolvedValue({
+      id: 'rental-1',
+      status: 'reserved',
+      store_id: 'store-A',
+    });
     contractService.sendContractPreviewWhatsApp.mockResolvedValue({ deliveryStatus: 'failed' });
 
     const res = await request(app)
@@ -321,7 +346,11 @@ describe('Rental Contracts API', () => {
   // --- SEND PREVIEW EMAIL (POST /api/rentals/:id/contract/send-email) ---
 
   it('POST /api/rentals/:id/contract/send-email › Should send the contract preview by email', async () => {
-    RentalModel.findById.mockResolvedValue({ id: 'rental-1', status: 'reserved' });
+    RentalModel.findById.mockResolvedValue({
+      id: 'rental-1',
+      status: 'reserved',
+      store_id: 'store-A',
+    });
     contractService.sendContractPreviewEmail.mockResolvedValue({ deliveryStatus: 'sent' });
 
     const res = await request(app)
@@ -356,7 +385,11 @@ describe('Rental Contracts API', () => {
   });
 
   it('POST /api/rentals/:id/contract/send-email › Should report failed delivery', async () => {
-    RentalModel.findById.mockResolvedValue({ id: 'rental-1', status: 'reserved' });
+    RentalModel.findById.mockResolvedValue({
+      id: 'rental-1',
+      status: 'reserved',
+      store_id: 'store-A',
+    });
     contractService.sendContractPreviewEmail.mockResolvedValue({ deliveryStatus: 'failed' });
 
     const res = await request(app)
