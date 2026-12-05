@@ -1,43 +1,45 @@
 services:
-  # Database Service
-  db:
-    image: postgres:16-alpine
-    restart: always
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      # Sem fallback: o compose falha se a senha não for definida explicitamente,
-      # evitando subida acidental com credencial padrão em produção.
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD deve ser definido (veja .env.example)}
-      POSTGRES_DB: ${POSTGRES_DB:-madri_db}
-    ports:
-      # Em produção: não expor (remover esta linha)
-      # Em dev: expor para localhost (5433 para não conflitar com um Postgres local)
-      - '${DB_BIND_HOST:-127.0.0.1}:${DB_PORT_EXTERNAL:-5433}:5432'
-    volumes:
-      - db_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}']
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
   # Backend API Service
   api:
     build: .
     ports:
       - '${API_BIND_HOST:-127.0.0.1}:${PORT:-3000}:${PORT:-3000}'
-    environment:
-      # Points Prisma at the compose database, overriding the .env value
-      - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD deve ser definido (veja .env.example)}@db:5432/${POSTGRES_DB:-madri_db}
+    # DATABASE_URL comes from .env and points to the hosted Neon database.
+    # Do not add a DATABASE_URL override here unless the local db service
+    # below is re-enabled.
     env_file:
       - .env
     volumes:
       - .:/home/node/app
       - /home/node/app/node_modules
-    depends_on:
-      db:
-        condition: service_healthy
     command: sh -c "npx prisma migrate deploy && npm run dev"
 
-volumes:
-  db_data:
+  # Local database service — DISABLED by default.
+  # The application uses the hosted Neon database via DATABASE_URL in .env.
+  # Uncomment this block only for occasional local development, and then also:
+  #   1. restore `depends_on: db` with `condition: service_healthy` on api;
+  #   2. add the DATABASE_URL override to api pointing at @db:5432;
+  #   3. uncomment the db_data volume at the bottom of this file.
+  # db:
+  #   image: postgres:16-alpine
+  #   restart: always
+  #   environment:
+  #     POSTGRES_USER: ${POSTGRES_USER:-postgres}
+  #     # No fallback: compose fails if the password is not set explicitly,
+  #     # avoiding accidental startup with a default credential in production.
+  #     POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set (see .env.example)}
+  #     POSTGRES_DB: ${POSTGRES_DB:-madri_db}
+  #   ports:
+  #     # Dev only: expose to localhost (5433 avoids conflicts with a local Postgres).
+  #     # In production this line must be removed entirely.
+  #     - '${DB_BIND_HOST:-127.0.0.1}:${DB_PORT_EXTERNAL:-5433}:5432'
+  #   volumes:
+  #     - db_data:/var/lib/postgresql/data
+  #   healthcheck:
+  #     test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-madri_db}"]
+  #     interval: 10s
+  #     timeout: 5s
+  #     retries: 5
+
+# volumes:
+#   db_data:
